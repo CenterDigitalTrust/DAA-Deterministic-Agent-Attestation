@@ -1,6 +1,6 @@
 # DAA Architecture Specification (`machine-transaction-passport/v1` — Hardened Format)
 
-> **Breaking Change Notice:** This specification is **incompatible with the initial v1 draft**. Passports generated under the earlier single-key / unprefixed format with `merkleProof[].position` and unsigned `anchor.logId` are rejected by this verifier.
+> **Breaking Change Notice:** This specification is **incompatible with the initial v1 draft**. Passports generated under the earlier format (unrecomputed `manifestHashSha256`, single-key / unprefixed signatures, sorted-pair Merkle proofs or `merkleProof[].position`, unsigned `anchor.logId`) are rejected by this verifier.
 
 ---
 
@@ -16,14 +16,15 @@ sequenceDiagram
 
     Agent->>Runtime: Execute tool invocation
     Runtime->>Runtime: Generate 32-byte private salt and compute salted contentSha256
-    Runtime->>Runtime: Compute manifestHashSha256 and sign daa:v1:manifest
+    Runtime->>Runtime: Compute canonical manifestHashSha256 over action and manifest fields
+    Runtime->>Runtime: Sign daa:v1:manifest with Signer Key
     Runtime->>Log: Submit manifestHashSha256 Zero-Disclosure
-    Log->>Log: Build 0x00 leaf and 0x01 sorted-pair Merkle tree
+    Log->>Log: Append leaf to RFC 6962/9162 ordered Merkle tree
     Log->>Log: Sign daa:v1:checkpoint with Log Key
-    Log-->>Notary: Return merkleRoot, merkleProof, signed checkpoint
+    Log-->>Notary: Return leafIndex, treeSize, merkleRoot, merkleProof, signed checkpoint
     Notary->>Notary: Canonicalize claims and sign daa:v1:passport with Notary Key
     Notary-->>Auditor: Export machine-transaction-passport/v1
-    Auditor->>Auditor: Verify offline with pinned signer, notary, and log PEM keys
+    Auditor->>Auditor: Recompute manifestHashSha256 and verify 3 keys plus RFC 9162 proof offline
 ```
 
 ---
@@ -52,7 +53,34 @@ $$H_{\text{canon}}(\mathcal{C}) = \mathrm{SHA256}(\mathrm{UTF8}(\mathrm{Canon}(\
 
 ---
 
-## 4. Domain-Separated Ed25519 Signatures & Separation of Duties
+## 4. Runtime-Bound `manifestHashSha256` & Role Responsibility
+
+To prevent a compromised notary from altering action metadata (`action.capabilityId`, `action.executionMode`, `action.createdAt`, `action.status`, `action.id`) or swapping `manifest.contentSha256` and re-signing the outer passport, the runtime binds all seven fields into `manifest.manifestHashSha256`:
+
+```json
+{
+  "action": {
+    "capabilityId": "<action.capabilityId>",
+    "createdAt": "<action.createdAt>",
+    "executionMode": "<action.executionMode>",
+    "id": "<action.id>",
+    "status": "<action.status>"
+  },
+  "manifest": {
+    "contentSha256": "<manifest.contentSha256>",
+    "id": "<manifest.id>"
+  }
+}
+```
+
+$$h_{\text{manifest}} = H_{\text{canon}}(\text{runtimePreimage})$$
+
+- **Role ownership of `action.status`:** In DAA, `action.status` (`"ATTESTED"`, `"VERIFIED"`, `"RECORDED"`) is assigned by the **runtime** at action capture time and cryptographically bound inside `manifestHashSha256`. The **notary** does not mutate `action.*`; the notary only attests to the assembled passport claims (`leafIndex`, `treeSize`, `merkleRoot`, `merkleProof`, `anchor`) via `passportSignature`.
+- **Verifier check (`manifestHashMatch`):** Offline verifiers MUST independently recompute `computeManifestHash({ action, manifest })` and reject the passport as `INVALID` if it does not equal `manifest.manifestHashSha256`.
+
+---
+
+## 5. Domain-Separated Ed25519 Signatures & Separation of Duties
 
 DAA requires **three distinct pinned Ed25519 keys** (two when `anchor.status !== "anchored"`):
 
@@ -61,7 +89,7 @@ DAA requires **three distinct pinned Ed25519 keys** (two when `anchor.status !==
 3. **Notary (`notary`):** signs `UTF-8("daa:v1:passport:" + H_canon(claimsWithoutPassportSignature))`.
 
 The verifier rejects any passport if:
-- `signerPublicKeyHex === notaryPublicKeyHex` (same key used for runtime signing and passport notarization), or
+- `signerPublicKeyHex === notaryPublicKeyHex`, or
 - `logPublicKeyHex` equals either `signerPublicKeyHex` or `notaryPublicKeyHex`, or
 - any signature omits its exact domain prefix (`daa:v1:manifest:`, `daa:v1:passport:`, `daa:v1:checkpoint:`).
 
@@ -69,27 +97,34 @@ All embedded public keys must match caller-supplied out-of-band pinned PEM publi
 
 ---
 
-## 5. RFC 6962-Style Domain-Separated Sorted-Pair Merkle Tree
+## 6. RFC 6962 / RFC 9162 Ordered Merkle Tree & Inclusion Proofs
 
-To prevent second-preimage attacks where an internal node hash could be reinterpreted as a leaf hash, leaves and internal nodes use distinct single-byte prefixes:
+DAA uses standard **RFC 6962 §2.1 / RFC 9162 §2.1** ordered Merkle trees (no pair sorting, no `position` field inside `merkleProof`):
 
 - **Leaf hash:**
-  $$x_0 = \mathrm{SHA256}(\texttt{0x00} \,\|\, \mathrm{bytes}(\texttt{manifest.manifestHashSha256}))$$
-- **Internal node hash:**
-  $$H_{\text{node}}(a, b) = \mathrm{SHA256}\!\left(\texttt{0x01} \,\|\, \min_{\text{lex}}(a, b) \,\|\, \max_{\text{lex}}(a, b)\right)$$
-
-Because pairs are sorted lexicographically by raw 32-byte value before hashing, `merkleProof` is a flat array of up to 64 lowercase 64-char hex sibling hashes (`string[]`). No `position` field exists in the schema or verifier.
+  $$L_i = \mathrm{SHA256}(\texttt{0x00} \,\|\, \mathrm{bytes}(\texttt{manifestHashSha256}_i))$$
+- **Internal node hash (strict left/right order):**
+  $$H_{\text{node}}(\text{left}, \text{right}) = \mathrm{SHA256}(\texttt{0x01} \,\|\, \text{left} \,\|\, \text{right})$$
+- **Merkle Tree Hash (MTH):** For $n = \texttt{treeSize} = 1$, $\mathrm{MTH}(\{d_0\}) = L_0$. For $n > 1$, let $k$ be the largest power of two strictly less than $n$; then $\mathrm{MTH}(D_{0:n}) = H_{\text{node}}(\mathrm{MTH}(D_{0:k}), \mathrm{MTH}(D_{k:n}))$.
+- **Inclusion verification (RFC 9162 §2.1.3.2):** Given `leafIndex` ($0 \le \texttt{leafIndex} < \texttt{treeSize}$), `treeSize` ($\ge 1$), and `merkleProof` (`string[]` of 64-hex sibling digests):
+  1. Set `fn = leafIndex`, `sn = treeSize - 1`, `r = SHA256(0x00 || bytes(manifestHashSha256))`.
+  2. For each sibling `p` in `merkleProof`:
+     - If `sn === 0`, reject (`false`).
+     - If `(fn & 1) === 1` or `fn === sn`: `r = SHA256(0x01 || p || r)` (left sibling); while `(fn & 1) === 0` and `fn !== 0`, right-shift `fn` and `sn`.
+     - Else: `r = SHA256(0x01 || r || p)` (right sibling).
+     - Right-shift `fn` and `sn` by 1.
+  3. Accept iff `sn === 0` and `hex(r) === merkleRoot`.
 
 ---
 
-## 6. Anchor Checkpoints, Timestamps, and Explicit Limitations
+## 7. Anchor Checkpoints, Timestamps, and Explicit Limitations
 
 - When `anchor.status === "anchored"`:
   - `anchor.checkpoint` must be present and strictly match schema (`logId`, `treeSize >= 1`, `rootHash`, `timestamp`, `logKeyId`, `logPublicKeyHex`, `signature`).
   - Caller **must** supply a pinned `--log <log-public.pem>` key; otherwise verification returns `INVALID` (`anchorVerified: false`).
-  - `checkpoint.rootHash` must equal `merkleRoot`, and the `daa:v1:checkpoint:` signature must verify under the pinned log key → returns `anchorVerified: true`.
+  - `checkpoint.rootHash` must equal `merkleRoot`, `checkpoint.treeSize` must equal `passport.treeSize`, and the `daa:v1:checkpoint:` signature must verify under the pinned log key → returns `anchorVerified: true`.
 - When `anchor.status` is `"simulated"`, `"pending"`, or `"failed"`:
   - `anchor.checkpoint` must be `null`.
-  - Verification outputs `anchorVerified: false`.
-- **Self-asserted `action.createdAt`:** `action.createdAt` is declared by the signer itself; only a verified `anchor.checkpoint.timestamp` provides an independent log timestamp.
-- **No consistency proofs yet:** Verifying a single inclusion proof confirms membership of `manifestHashSha256` inside `checkpoint.rootHash`, but does **not** prove log completeness, detect omitted actions before logging, or verify append-only consistency across sequential tree heads. Consistency proofs are not yet implemented.
+  - Inclusion proof geometry is still checked against `(leafIndex, treeSize, merkleRoot)`, while `anchorVerified` is always `false`.
+- **Self-asserted `action.createdAt`:** `action.createdAt` is declared by the runtime signer; only a verified `anchor.checkpoint.timestamp` provides an independent log timestamp.
+- **No consistency proofs yet:** Verifying a single inclusion proof confirms membership of `manifestHashSha256` at `leafIndex` inside `checkpoint.rootHash` for `checkpoint.treeSize`, but does **not** prove log completeness, detect actions omitted before logging, or verify append-only consistency across sequential tree heads. Consistency proofs are not yet implemented.

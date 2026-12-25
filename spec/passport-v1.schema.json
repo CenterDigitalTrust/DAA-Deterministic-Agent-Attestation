@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://centerfordigitaltrust.org/schemas/machine-transaction-passport-v1.schema.json",
   "title": "DAA Machine Transaction Passport v1 (Hardened Format)",
-  "description": "Zero-Disclosure cryptographic attestation passport with domain-separated signatures, RFC 6962-style Merkle hashing, salted content commitments, and signed transparency-log checkpoints. Breaking change from the initial v1 draft.",
+  "description": "Zero-Disclosure cryptographic attestation passport with runtime-bound manifestHashSha256, domain-separated Ed25519 signatures, RFC 6962 / RFC 9162 ordered Merkle inclusion proofs (leafIndex + treeSize), salted content commitments, and signed transparency-log checkpoints. Breaking change from the initial v1 draft.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -11,6 +11,8 @@
     "notary",
     "action",
     "manifest",
+    "leafIndex",
+    "treeSize",
     "merkleRoot",
     "merkleProof",
     "anchor",
@@ -40,7 +42,8 @@
         },
         "status": {
           "type": "string",
-          "enum": ["ATTESTED", "VERIFIED", "RECORDED"]
+          "enum": ["ATTESTED", "VERIFIED", "RECORDED"],
+          "description": "Assigned by the runtime at action capture time and cryptographically bound into manifest.manifestHashSha256."
         },
         "capabilityId": {
           "type": "string",
@@ -55,7 +58,7 @@
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Self-asserted creation timestamp supplied by the signer; corroborated independently only via a signed transparency-log checkpoint."
+          "description": "Self-asserted creation timestamp supplied by the runtime signer and bound into manifest.manifestHashSha256; corroborated independently only via a signed transparency-log checkpoint."
         }
       }
     },
@@ -79,16 +82,27 @@
           "description": "SHA-256(32-byte private salt || content). The salt never leaves the private runtime."
         },
         "manifestHashSha256": {
-          "$ref": "#/$defs/sha256Hex"
+          "$ref": "#/$defs/sha256Hex",
+          "description": "SHA-256 of canonical JSON over { action: { capabilityId, createdAt, executionMode, id, status }, manifest: { contentSha256, id } }. Recomputed and verified by offline verifiers."
         },
         "signer": {
           "$ref": "#/$defs/ed25519KeyRef"
         },
         "ed25519Signature": {
           "$ref": "#/$defs/ed25519SigHex",
-          "description": "Ed25519 signature over UTF-8(\"daa:v1:manifest:\" + manifestHashSha256)."
+          "description": "Ed25519 signature by runtime signer over UTF-8(\"daa:v1:manifest:\" + manifestHashSha256)."
         }
       }
+    },
+    "leafIndex": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Zero-based leaf index in the RFC 6962 / RFC 9162 Merkle tree (must satisfy 0 <= leafIndex < treeSize)."
+    },
+    "treeSize": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Total number of leaves in the RFC 6962 / RFC 9162 Merkle tree for which merkleProof and merkleRoot were computed. When anchor.status is \"anchored\", must equal anchor.checkpoint.treeSize."
     },
     "merkleRoot": {
       "$ref": "#/$defs/sha256Hex"
@@ -96,7 +110,7 @@
     "merkleProof": {
       "type": "array",
       "maxItems": 64,
-      "description": "Ordered list of 32-byte sibling node digests (64 lowercase hex chars each) from leaf to root. No position field is used because pairs are sorted lexicographically with 0x01 domain separation.",
+      "description": "Ordered RFC 6962 / RFC 9162 inclusion audit path of 32-byte sibling digests (64 lowercase hex chars each) from leaf to root, with left/right child order determined strictly by leafIndex and treeSize.",
       "items": {
         "$ref": "#/$defs/sha256Hex"
       }

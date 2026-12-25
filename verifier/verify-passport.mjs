@@ -4,10 +4,12 @@
  * Zero external dependencies (Node.js standard library only; Node 18, 20, 22).
  *
  * Breaking change from initial v1 draft:
+ * - Runtime-bound manifestHashSha256 recomputed over canonical JSON of action + manifest fields
  * - Domain-separated signatures ("daa:v1:manifest:", "daa:v1:passport:", "daa:v1:checkpoint:")
  * - Distinct pinned Ed25519 keys for signer, notary, and transparency log
- * - Domain-separated Merkle tree hashing (0x00 || leaf, 0x01 || min(a,b) || max(a,b)), no `position` field
- * - Signed anchor checkpoint required for status="anchored"
+ * - RFC 6962 / RFC 9162 ordered Merkle inclusion proofs (0x00 || leaf, 0x01 || left || right)
+ *   verified against leafIndex and treeSize (no pair sorting, no `position` field)
+ * - Signed anchor checkpoint required for status="anchored" (matching rootHash AND treeSize)
  * - Strict nested schema validation forbidding unknown properties everywhere
  *
  * CLI Usage:
@@ -98,7 +100,32 @@ export function hashContentSalted(content, explicitSalt) {
 }
 
 /**
- * RFC 6962-style domain-separated Merkle leaf digest: SHA-256(0x00 || manifestHashBytes).
+ * Recomputes the runtime-bound manifestHashSha256 as SHA-256 of canonical JSON over:
+ *   manifest.id, manifest.contentSha256, action.id, action.capabilityId,
+ *   action.executionMode, action.createdAt, and action.status.
+ *
+ * `action.status` is assigned by the runtime at action capture time and bound into the
+ * manifest hash so neither a notary nor any intermediary can mutate action fields or
+ * contentSha256 after runtime signing.
+ */
+export function computeManifestHash({ action, manifest }) {
+  return hashCanonicalJson({
+    action: {
+      capabilityId: action.capabilityId,
+      createdAt: action.createdAt,
+      executionMode: action.executionMode,
+      id: action.id,
+      status: action.status,
+    },
+    manifest: {
+      contentSha256: manifest.contentSha256,
+      id: manifest.id,
+    },
+  });
+}
+
+/**
+ * RFC 6962 / RFC 9162 domain-separated Merkle leaf digest: SHA-256(0x00 || manifestHashBytes).
  */
 export function hashMerkleLeaf(manifestHashHex) {
   if (typeof manifestHashHex !== "string" || !SHA256_RE.test(manifestHashHex)) {
@@ -110,36 +137,71 @@ export function hashMerkleLeaf(manifestHashHex) {
 }
 
 /**
- * RFC 6962-style domain-separated sorted-pair internal Merkle node:
- * SHA-256(0x01 || min_lex(a, b) || max_lex(a, b)).
+ * RFC 6962 / RFC 9162 ordered internal Merkle node digest:
+ * SHA-256(0x01 || left || right). Order is strictly preserved (never sorted).
  */
-export function hashMerkleNode(aBuf, bBuf) {
-  if (!Buffer.isBuffer(aBuf) || !Buffer.isBuffer(bBuf) || aBuf.length !== 32 || bBuf.length !== 32) {
+export function hashMerkleNode(leftBuf, rightBuf) {
+  if (
+    !Buffer.isBuffer(leftBuf) ||
+    !Buffer.isBuffer(rightBuf) ||
+    leftBuf.length !== 32 ||
+    rightBuf.length !== 32
+  ) {
     throw new Error("Merkle node inputs must be 32-byte Buffers");
   }
-  const ordered =
-    Buffer.compare(aBuf, bBuf) <= 0 ? Buffer.concat([aBuf, bBuf]) : Buffer.concat([bBuf, aBuf]);
-  return createHash("sha256").update(Buffer.concat([NODE_PREFIX, ordered])).digest();
+  return createHash("sha256")
+    .update(Buffer.concat([NODE_PREFIX, leftBuf, rightBuf]))
+    .digest();
 }
 
 /**
- * Verifies a domain-separated sorted-pair Merkle inclusion proof.
- * Proof elements are plain 64-char lowercase hex strings (no `position` field).
+ * Verifies an RFC 6962 / RFC 9162 Section 2.1.3.2 Merkle inclusion proof using
+ * leafIndex, treeSize, and strict left/right child ordering (no pair sorting).
  */
-export function verifyMerkleProof(manifestHashHex, proof, expectedRootHex) {
-  if (!SHA256_RE.test(manifestHashHex) || !SHA256_RE.test(expectedRootHex) || !Array.isArray(proof)) {
+export function verifyMerkleProof(manifestHashHex, leafIndex, treeSize, proof, expectedRootHex) {
+  if (
+    !SHA256_RE.test(manifestHashHex) ||
+    !SHA256_RE.test(expectedRootHex) ||
+    !Array.isArray(proof) ||
+    proof.length > 64 ||
+    !Number.isSafeInteger(treeSize) ||
+    treeSize < 1 ||
+    !Number.isSafeInteger(leafIndex) ||
+    leafIndex < 0 ||
+    leafIndex >= treeSize
+  ) {
     return false;
   }
-  if (proof.length > 64) return false;
 
-  let current = hashMerkleLeaf(manifestHashHex);
+  let fn = BigInt(leafIndex);
+  let sn = BigInt(treeSize - 1);
+  let r = hashMerkleLeaf(manifestHashHex);
+
   for (const siblingHex of proof) {
+    if (sn === 0n) {
+      // Proof contains more sibling digests than valid for (leafIndex, treeSize)
+      return false;
+    }
     if (typeof siblingHex !== "string" || !SHA256_RE.test(siblingHex)) {
       return false;
     }
-    current = hashMerkleNode(current, Buffer.from(siblingHex, "hex"));
+    const p = Buffer.from(siblingHex, "hex");
+    if ((fn & 1n) === 1n || fn === sn) {
+      // p is the LEFT sibling
+      r = hashMerkleNode(p, r);
+      while ((fn & 1n) === 0n && fn !== 0n) {
+        fn >>= 1n;
+        sn >>= 1n;
+      }
+    } else {
+      // p is the RIGHT sibling
+      r = hashMerkleNode(r, p);
+    }
+    fn >>= 1n;
+    sn >>= 1n;
   }
-  return current.toString("hex") === expectedRootHex;
+
+  return sn === 0n && r.toString("hex") === expectedRootHex;
 }
 
 function isPlainObjectWithExactKeys(obj, expectedKeys) {
@@ -205,7 +267,7 @@ function isValidCheckpoint(cp) {
   }
   return (
     isBoundedString(cp.logId, 1, 160) &&
-    Number.isInteger(cp.treeSize) &&
+    Number.isSafeInteger(cp.treeSize) &&
     cp.treeSize >= 1 &&
     SHA256_RE.test(cp.rootHash) &&
     isValidIsoDateTime(cp.timestamp) &&
@@ -216,8 +278,9 @@ function isValidCheckpoint(cp) {
 }
 
 /**
- * Validates every object, nested object, allowed key set, string bound, URI, UUID, and RFC3339 date-time
- * against spec/passport-v1.schema.json. Rejects any unknown field anywhere in the tree.
+ * Validates every object, nested object, allowed key set, string bound, URI, UUID,
+ * leafIndex/treeSize bounds, and RFC 3339 date-time against spec/passport-v1.schema.json.
+ * Rejects any unknown field anywhere in the tree.
  */
 export function validatePassportStructure(doc) {
   if (
@@ -227,6 +290,8 @@ export function validatePassportStructure(doc) {
       "notary",
       "action",
       "manifest",
+      "leafIndex",
+      "treeSize",
       "merkleRoot",
       "merkleProof",
       "anchor",
@@ -240,7 +305,8 @@ export function validatePassportStructure(doc) {
   if (!isValidUri(doc.issuer, 256)) return false;
   if (!isValidKeyRef(doc.notary)) return false;
 
-  const { action, manifest, merkleRoot, merkleProof, anchor, passportSignature } = doc;
+  const { action, manifest, leafIndex, treeSize, merkleRoot, merkleProof, anchor, passportSignature } =
+    doc;
 
   if (
     !isPlainObjectWithExactKeys(action, [
@@ -283,6 +349,9 @@ export function validatePassportStructure(doc) {
   ) {
     return false;
   }
+
+  if (!Number.isSafeInteger(treeSize) || treeSize < 1) return false;
+  if (!Number.isSafeInteger(leafIndex) || leafIndex < 0 || leafIndex >= treeSize) return false;
 
   if (!SHA256_RE.test(merkleRoot)) return false;
   if (!Array.isArray(merkleProof) || merkleProof.length > 64) return false;
@@ -377,7 +446,7 @@ export function verifyPassportOffline(passportDoc, pinnedKeys) {
   }
 
   const { passportSignature, ...claims } = passportDoc;
-  const { notary, manifest, merkleRoot, merkleProof, anchor } = claims;
+  const { notary, action, manifest, leafIndex, treeSize, merkleRoot, merkleProof, anchor } = claims;
 
   const distinctKeys =
     signerHex !== notaryHex &&
@@ -385,6 +454,9 @@ export function verifyPassportOffline(passportDoc, pinnedKeys) {
 
   const pinnedKeyMatch =
     manifest.signer.publicKeyHex === signerHex && notary.publicKeyHex === notaryHex;
+
+  const expectedManifestHash = computeManifestHash({ action, manifest });
+  const manifestHashMatch = manifest.manifestHashSha256 === expectedManifestHash;
 
   const claimsDigest = hashCanonicalJson(claims);
   const passportSigOk = verifyEd25519Hex(
@@ -397,7 +469,13 @@ export function verifyPassportOffline(passportDoc, pinnedKeys) {
     manifest.ed25519Signature,
     signerHex,
   );
-  const merkleOk = verifyMerkleProof(manifest.manifestHashSha256, merkleProof, merkleRoot);
+  const merkleOk = verifyMerkleProof(
+    manifest.manifestHashSha256,
+    leafIndex,
+    treeSize,
+    merkleProof,
+    merkleRoot,
+  );
 
   let anchorConsistent = false;
   let anchorVerified = false;
@@ -409,8 +487,9 @@ export function verifyPassportOffline(passportDoc, pinnedKeys) {
       const cpDigest = hashCanonicalJson(cpBody);
       const cpKeyMatches = cp.logPublicKeyHex === logHex;
       const cpRootMatches = cp.rootHash === merkleRoot;
+      const cpTreeSizeMatches = cp.treeSize === treeSize;
       const cpSigValid = verifyEd25519Hex(`${DOMAIN_CHECKPOINT}${cpDigest}`, cpSig, logHex);
-      anchorConsistent = cpKeyMatches && cpRootMatches && cpSigValid;
+      anchorConsistent = cpKeyMatches && cpRootMatches && cpTreeSizeMatches && cpSigValid;
       anchorVerified = anchorConsistent;
     } else {
       anchorConsistent = false;
@@ -425,6 +504,7 @@ export function verifyPassportOffline(passportDoc, pinnedKeys) {
     structureValid: true,
     distinctKeys,
     pinnedKeyMatch,
+    manifestHashMatch,
     passportSignature: passportSigOk,
     manifestSignature: manifestSigOk,
     merkleProof: merkleOk,

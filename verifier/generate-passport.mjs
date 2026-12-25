@@ -15,6 +15,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   canonicalJson,
+  computeManifestHash,
   DOMAIN_CHECKPOINT,
   DOMAIN_MANIFEST,
   DOMAIN_PASSPORT,
@@ -35,56 +36,70 @@ export function generateEphemeralKeyPair(keyId) {
   };
 }
 
+function largestPowerOfTwoLessThan(n) {
+  let k = 1;
+  while (k * 2 < n) k *= 2;
+  return k;
+}
+
+function computeRfc9162Mth(leafBufs) {
+  const n = leafBufs.length;
+  if (n === 1) return leafBufs[0];
+  const k = largestPowerOfTwoLessThan(n);
+  return hashMerkleNode(computeRfc9162Mth(leafBufs.slice(0, k)), computeRfc9162Mth(leafBufs.slice(k)));
+}
+
+function computeRfc9162Path(index, leafBufs) {
+  const n = leafBufs.length;
+  if (n === 1) return [];
+  const k = largestPowerOfTwoLessThan(n);
+  if (index < k) {
+    return [
+      ...computeRfc9162Path(index, leafBufs.slice(0, k)),
+      computeRfc9162Mth(leafBufs.slice(k)).toString("hex"),
+    ];
+  }
+  return [
+    ...computeRfc9162Path(index - k, leafBufs.slice(k)),
+    computeRfc9162Mth(leafBufs.slice(0, k)).toString("hex"),
+  ];
+}
+
 /**
- * Builds a domain-separated sorted-pair Merkle batch (0x00 || leaf, 0x01 || min || max).
- * Returns root hex and per-index sibling hash arrays (no `position` field).
+ * Builds an RFC 6962 / RFC 9162 ordered Merkle tree (0x00 || leaf, 0x01 || left || right).
+ * Returns merkleRoot, treeSize, and exact ordered inclusion proofs for any leafIndex in [0, treeSize-1].
  */
-export function buildDomainSeparatedMerkleBatch(manifestHashesHex) {
+export function buildRfc9162MerkleBatch(manifestHashesHex) {
   if (!Array.isArray(manifestHashesHex) || manifestHashesHex.length === 0) {
     throw new Error("Merkle batch requires at least 1 manifest hash");
   }
-  const levels = [manifestHashesHex.map((h) => hashMerkleLeaf(h))];
-  while (levels[levels.length - 1].length > 1) {
-    const current = levels[levels.length - 1];
-    const next = [];
-    for (let i = 0; i < current.length; i += 2) {
-      const left = current[i];
-      const right = current[i + 1];
-      // If odd node at the end, promote it directly to next level (no artificial duplication needed)
-      next.push(right ? hashMerkleNode(left, right) : left);
-    }
-    levels.push(next);
-  }
+  const leafBufs = manifestHashesHex.map((h) => hashMerkleLeaf(h));
+  const merkleRoot = computeRfc9162Mth(leafBufs).toString("hex");
 
-  const merkleRoot = levels[levels.length - 1][0].toString("hex");
-
-  function getProof(index) {
-    let idx = index;
-    const proof = [];
-    for (let level = 0; level < levels.length - 1; level++) {
-      const nodes = levels[level];
-      const isRight = idx % 2 === 1;
-      const siblingIdx = isRight ? idx - 1 : idx + 1;
-      if (siblingIdx < nodes.length) {
-        proof.push(nodes[siblingIdx].toString("hex"));
-      }
-      idx = Math.floor(idx / 2);
+  function getProof(leafIndex) {
+    if (!Number.isSafeInteger(leafIndex) || leafIndex < 0 || leafIndex >= leafBufs.length) {
+      throw new Error(`leafIndex out of bounds: ${leafIndex}`);
     }
-    return proof;
+    return computeRfc9162Path(leafIndex, leafBufs);
   }
 
   return {
     merkleRoot,
-    treeSize: manifestHashesHex.length,
+    treeSize: leafBufs.length,
     getProof,
   };
 }
 
-export function createSaltedManifest({ content, capabilityId, signerKey, manifestId = randomUUID() }) {
+/**
+ * Creates a runtime-signed manifest binding manifest.id, salted contentSha256,
+ * and all action fields (id, capabilityId, executionMode, createdAt, status).
+ */
+export function createSaltedManifest({ content, action, signerKey, manifestId = randomUUID() }) {
   const { contentSha256, saltHex } = hashContentSalted(content);
-  const manifestHashSha256 = createHash("sha256")
-    .update(`manifest:${manifestId}:${capabilityId}:${contentSha256}`, "utf8")
-    .digest("hex");
+  const manifestHashSha256 = computeManifestHash({
+    action,
+    manifest: { id: manifestId, contentSha256 },
+  });
   const ed25519Signature = sign(
     null,
     Buffer.from(`${DOMAIN_MANIFEST}${manifestHashSha256}`, "utf8"),
@@ -129,6 +144,8 @@ export function createSignedPassport({
   notaryKey,
   action,
   manifest,
+  leafIndex,
+  treeSize,
   merkleRoot,
   merkleProof,
   anchor,
@@ -142,6 +159,8 @@ export function createSignedPassport({
     },
     action,
     manifest,
+    leafIndex,
+    treeSize,
     merkleRoot,
     merkleProof,
     anchor,
@@ -161,7 +180,6 @@ export function regenerateExamplesAndVectors(repoRoot) {
   mkdirSync(examplesDir, { recursive: true });
   mkdirSync(specDir, { recursive: true });
 
-  // Remove deprecated single-key PEM if present
   rmSync(resolve(examplesDir, "test-public-key.pem"), { force: true });
 
   // 3 distinct ephemeral keys (never written to disk; only public PEMs are exported)
@@ -173,28 +191,52 @@ export function regenerateExamplesAndVectors(repoRoot) {
   writeFileSync(resolve(examplesDir, "test-notary-public.pem"), notaryKey.publicKeyPem, "utf8");
   writeFileSync(resolve(examplesDir, "test-log-public.pem"), logKey.publicKeyPem, "utf8");
 
-  const m0 = createSaltedManifest({
-    content: JSON.stringify({ tool: "deterministic_json_validation", result: "conformant" }),
+  const action0 = {
+    id: "1b2c3d4e-5717-4562-b3fc-2c963f66a001",
+    status: "ATTESTED",
+    capabilityId: "policy_check",
+    executionMode: "single_invocation",
+    createdAt: "2026-12-25T06:59:58.000Z",
+  };
+  const action1 = {
+    id: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    status: "ATTESTED",
     capabilityId: "deterministic_json_validation",
+    executionMode: "single_invocation",
+    createdAt: "2026-12-25T07:00:00.000Z",
+  };
+  const action2 = {
+    id: "9d8e7f6a-5717-4562-b3fc-2c963f66a002",
+    status: "ATTESTED",
+    capabilityId: "artifact_digest",
+    executionMode: "single_invocation",
+    createdAt: "2026-12-25T07:00:02.000Z",
+  };
+
+  const m0 = createSaltedManifest({
+    content: JSON.stringify({ tool: "policy_check", result: "approved" }),
+    action: action0,
+    signerKey,
+  });
+  const m1 = createSaltedManifest({
+    content: JSON.stringify({ tool: "deterministic_json_validation", result: "conformant" }),
+    action: action1,
     signerKey,
     manifestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   });
-  const m1 = createSaltedManifest({
-    content: JSON.stringify({ tool: "policy_check", result: "approved" }),
-    capabilityId: "policy_check",
-    signerKey,
-  });
   const m2 = createSaltedManifest({
     content: JSON.stringify({ tool: "artifact_digest", result: "sealed" }),
-    capabilityId: "artifact_digest",
+    action: action2,
     signerKey,
   });
 
-  const batch = buildDomainSeparatedMerkleBatch([
+  // Target leafIndex=1 in treeSize=3 exercises both left-sibling and right-sibling RFC 9162 hashing
+  const batch = buildRfc9162MerkleBatch([
     m0.manifest.manifestHashSha256,
     m1.manifest.manifestHashSha256,
     m2.manifest.manifestHashSha256,
   ]);
+  const targetLeafIndex = 1;
 
   const checkpoint = signCheckpoint({
     logId: "demo-transparency-log-2026-v1",
@@ -206,16 +248,12 @@ export function regenerateExamplesAndVectors(repoRoot) {
 
   const validPassport = createSignedPassport({
     notaryKey,
-    action: {
-      id: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-      status: "ATTESTED",
-      capabilityId: "deterministic_json_validation",
-      executionMode: "single_invocation",
-      createdAt: "2026-12-25T07:00:00.000Z",
-    },
-    manifest: m0.manifest,
+    action: action1,
+    manifest: m1.manifest,
+    leafIndex: targetLeafIndex,
+    treeSize: batch.treeSize,
     merkleRoot: batch.merkleRoot,
-    merkleProof: batch.getProof(0),
+    merkleProof: batch.getProof(targetLeafIndex),
     anchor: {
       status: "anchored",
       checkpoint,
@@ -228,7 +266,7 @@ export function regenerateExamplesAndVectors(repoRoot) {
     "utf8",
   );
 
-  // Tampered example: flip 1 nibble in contentSha256
+  // Tampered example: flip 1 nibble in contentSha256 (fails both manifestHashMatch and passportSignature)
   const origDigest = validPassport.manifest.contentSha256;
   const flipped = (origDigest[0] === "a" ? "b" : "a") + origDigest.slice(1);
   const tamperedPassport = {
@@ -244,21 +282,39 @@ export function regenerateExamplesAndVectors(repoRoot) {
     "utf8",
   );
 
-  // Cross-language deterministic test vectors (including literal -0 in JSON text & 0x00/0x01 Merkle)
+  // Cross-language deterministic test vectors (literal -0, runtime manifest hash, RFC 6962/9162 Merkle)
   const NEG_ZERO_SENTINEL = "__DAA_NEG_ZERO_SENTINEL__";
   const inputAForHash = { z: -0, a: { beta: true, alpha: [3, 1, 2] }, m: "daa-v1" };
   const inputAForJson = { z: NEG_ZERO_SENTINEL, a: { beta: true, alpha: [3, 1, 2] }, m: "daa-v1" };
   const expectedCanonicalJson = canonicalJson(inputAForHash);
   const expectedSha256 = hashCanonicalJson(inputAForHash);
 
-  const vManifest0 = createHash("sha256").update("daa-v1-vector-manifest-0", "utf8").digest("hex");
-  const vManifest1 = createHash("sha256").update("daa-v1-vector-manifest-1", "utf8").digest("hex");
-  const vManifest2 = createHash("sha256").update("daa-v1-vector-manifest-2", "utf8").digest("hex");
-  const vecBatch = buildDomainSeparatedMerkleBatch([vManifest0, vManifest1, vManifest2]);
+  const vecAction = {
+    id: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    status: "ATTESTED",
+    capabilityId: "deterministic_json_validation",
+    executionMode: "single_invocation",
+    createdAt: "2026-12-25T07:00:00.000Z",
+  };
+  const vecManifest = {
+    id: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    contentSha256: "7fdaee8aa0b178e6d76353cc5ebd63a02e5ddf9d8a8a82557094dd9e078c81b3",
+  };
+  const expectedManifestHashSha256 = computeManifestHash({
+    action: vecAction,
+    manifest: vecManifest,
+  });
+
+  // 5-leaf non-power-of-2 RFC 9162 tree, targeting leafIndex=2 (exercises left, right, and uneven subtree)
+  const vecManifestHashes = Array.from({ length: 5 }, (_, i) =>
+    createHash("sha256").update(`daa-v1-rfc9162-manifest-${i}`, "utf8").digest("hex"),
+  );
+  const vecBatch = buildRfc9162MerkleBatch(vecManifestHashes);
+  const vecTargetIndex = 2;
 
   const vectorsDoc = {
     description:
-      "Cross-language deterministic test vectors for DAA (hardened machine-transaction-passport/v1). Implementations in any language must reproduce exact canonical JSON strings, salted SHA-256 commitments, and 0x00/0x01 domain-separated Merkle roots.",
+      "Cross-language deterministic test vectors for DAA (hardened machine-transaction-passport/v1). Implementations in any language must reproduce exact canonical JSON strings, salted SHA-256 commitments, runtime-bound manifestHashSha256, and RFC 6962 / RFC 9162 ordered Merkle inclusion proofs.",
     canonicalJsonVector: {
       note: "inputA.z is encoded as literal JSON -0; canonicalJson MUST normalize IEEE-754 -0 to 0 and match expectedCanonicalJson byte-for-byte.",
       inputA: inputAForJson,
@@ -272,13 +328,21 @@ export function regenerateExamplesAndVectors(repoRoot) {
         .update(Buffer.concat([Buffer.alloc(32, 0xab), Buffer.from("hello", "utf8")]))
         .digest("hex"),
     },
-    domainSeparatedMerkleVector: {
+    runtimeManifestHashVector: {
+      rule: "SHA-256(canonicalJson({ action: { capabilityId, createdAt, executionMode, id, status }, manifest: { contentSha256, id } }))",
+      action: vecAction,
+      manifest: vecManifest,
+      expectedManifestHashSha256,
+    },
+    rfc9162MerkleVector: {
       leafRule: "SHA-256(0x00 || manifestHashBytes)",
-      nodeRule: "SHA-256(0x01 || min_lex(a, b) || max_lex(a, b))",
-      manifestHashes: [vManifest0, vManifest1, vManifest2],
-      targetManifestHash: vManifest0,
-      targetLeafHash: hashMerkleLeaf(vManifest0).toString("hex"),
-      proofForTarget: vecBatch.getProof(0),
+      nodeRule: "SHA-256(0x01 || left || right) [RFC 6962 / RFC 9162 ordered, no pair sorting]",
+      treeSize: vecBatch.treeSize,
+      manifestHashes: vecManifestHashes,
+      targetLeafIndex: vecTargetIndex,
+      targetManifestHash: vecManifestHashes[vecTargetIndex],
+      targetLeafHash: hashMerkleLeaf(vecManifestHashes[vecTargetIndex]).toString("hex"),
+      proofForTarget: vecBatch.getProof(vecTargetIndex),
       expectedMerkleRoot: vecBatch.merkleRoot,
     },
   };

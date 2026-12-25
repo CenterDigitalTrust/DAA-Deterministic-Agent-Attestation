@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import { performance } from "node:perf_hooks";
 import {
+  buildRfc9162MerkleBatch,
   createSaltedManifest,
   createSignedPassport,
   generateEphemeralKeyPair,
@@ -34,7 +35,7 @@ for (let i = 0; i < 50; i++) {
   }
 }
 
-// 1. Full 3-Key Offline Verification (strict nested schema + 3x Ed25519 + 0x00/0x01 Merkle + checkpoint)
+// 1. Full 3-Key Offline Verification (strict nested schema + manifestHash recomputation + 3x Ed25519 + RFC 9162 Merkle + checkpoint)
 const verifyLatencies = [];
 const t0 = performance.now();
 for (let i = 0; i < iterations; i++) {
@@ -46,7 +47,7 @@ for (let i = 0; i < iterations; i++) {
 const verifyTotalMs = performance.now() - t0;
 verifyLatencies.sort((a, b) => a - b);
 
-// 2. Full 3-Key Attestation Issuance (32-byte salted SHA-256 + 3x domain-separated Ed25519)
+// 2. Full 3-Key Attestation Issuance (32-byte salted SHA-256 + runtime manifest hash + 3x Ed25519 + RFC 9162 single-leaf root)
 const signerKey = generateEphemeralKeyPair("bench-signer");
 const notaryKey = generateEphemeralKeyPair("bench-notary");
 const logKey = generateEphemeralKeyPair("bench-log");
@@ -55,13 +56,14 @@ const t1 = performance.now();
 for (let i = 0; i < iterations; i++) {
   const { manifest } = createSaltedManifest({
     content: "benchmark-agent-payload",
-    capabilityId: "benchmark_op",
+    action: passport.action,
     signerKey,
   });
+  const batch = buildRfc9162MerkleBatch([manifest.manifestHashSha256]);
   const cp = signCheckpoint({
     logId: "bench-log",
-    treeSize: 1,
-    rootHash: passport.merkleRoot,
+    treeSize: batch.treeSize,
+    rootHash: batch.merkleRoot,
     timestamp: "2026-12-25T07:00:05.000Z",
     logKey,
   });
@@ -69,8 +71,10 @@ for (let i = 0; i < iterations; i++) {
     notaryKey,
     action: passport.action,
     manifest,
-    merkleRoot: passport.merkleRoot,
-    merkleProof: passport.merkleProof,
+    leafIndex: 0,
+    treeSize: batch.treeSize,
+    merkleRoot: batch.merkleRoot,
+    merkleProof: batch.getProof(0),
     anchor: { status: "anchored", checkpoint: cp },
   });
 }

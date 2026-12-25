@@ -4,14 +4,14 @@
  *
  * Demonstrates end-to-end Zero-Disclosure Proof Export for 3 simulated MCP tool calls:
  *   1. Uses 3 distinct ephemeral Ed25519 keys (runtime signer, notary, demonstration transparency log).
- *   2. Salted content commitments (32-byte private salt per call) prevent dictionary preimage attacks.
- *   3. Batches all 3 manifests into an RFC 6962-style 0x00/0x01 sorted-pair Merkle tree.
+ *   2. Salted content commitments (32-byte private salt per call) and runtime-bound manifestHashSha256.
+ *   3. Batches all 3 manifests into an RFC 6962 / RFC 9162 ordered Merkle tree (0x00 leaf / 0x01 left||right).
  *   4. Signs a clearly labeled DEMONSTRATION checkpoint (not an external production log) and verifies offline.
  */
 
 import { randomUUID } from "node:crypto";
 import {
-  buildDomainSeparatedMerkleBatch,
+  buildRfc9162MerkleBatch,
   createSaltedManifest,
   createSignedPassport,
   generateEphemeralKeyPair,
@@ -43,20 +43,25 @@ const privateInvocations = [
   },
 ];
 
-// Step 2: Seal each invocation with a unique 32-byte private salt + domain-separated manifest signature
+// Step 2: Seal each invocation with a unique 32-byte private salt + runtime-bound manifest signature
 const sealed = privateInvocations.map((inv) => {
+  const action = {
+    id: randomUUID(),
+    status: "ATTESTED",
+    capabilityId: `mcp:${inv.tool}`,
+    executionMode: "mcp_flight_recorder",
+    createdAt: new Date().toISOString(),
+  };
   const { manifest, privateSaltHex } = createSaltedManifest({
     content: JSON.stringify({ input: inv.secretInput, output: inv.secretOutput }),
-    capabilityId: `mcp:${inv.tool}`,
+    action,
     signerKey,
   });
-  return { tool: inv.tool, actionId: randomUUID(), manifest, privateSaltHex };
+  return { tool: inv.tool, action, manifest, privateSaltHex };
 });
 
-// Step 3: Build a 3-leaf domain-separated sorted-pair Merkle batch (0x00 leaf / 0x01 node)
-const batch = buildDomainSeparatedMerkleBatch(
-  sealed.map((s) => s.manifest.manifestHashSha256),
-);
+// Step 3: Build a 3-leaf RFC 6962 / RFC 9162 ordered Merkle batch (0x00 leaf / 0x01 left||right)
+const batch = buildRfc9162MerkleBatch(sealed.map((s) => s.manifest.manifestHashSha256));
 
 // Step 4: Sign a clearly labeled DEMONSTRATION checkpoint with the separate demo log key
 const targetIndex = 1;
@@ -71,14 +76,10 @@ const demoCheckpoint = signCheckpoint({
 
 const exportedPassport = createSignedPassport({
   notaryKey,
-  action: {
-    id: target.actionId,
-    status: "ATTESTED",
-    capabilityId: `mcp:${target.tool}`,
-    executionMode: "mcp_flight_recorder",
-    createdAt: new Date().toISOString(),
-  },
+  action: target.action,
   manifest: target.manifest,
+  leafIndex: targetIndex,
+  treeSize: batch.treeSize,
   merkleRoot: batch.merkleRoot,
   merkleProof: batch.getProof(targetIndex),
   anchor: {
@@ -109,6 +110,8 @@ console.log(
       demonstrationCheckpointOnly: true,
       batchedToolCalls: sealed.length,
       attestedTool: target.tool,
+      leafIndex: targetIndex,
+      treeSize: batch.treeSize,
       merkleRoot: batch.merkleRoot,
       zeroDisclosureClean,
       offlineVerification: verdict,
