@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you reference the DAA specification or offline verifier in AI safety, governance, or cryptographic oversight research, please cite it as below."
+title: "DAA: Deterministic Agent Attestation (machine-transaction-passport/v1)"
+version: "1.0.0"
+date-released: "2026-12-25"
+license: Apache-2.0
+repository-code: "https://github.com/CenterDigitalTrust/DAA-Deterministic-Agent-Attestation"
+authors:
+  - name: 'NGO "Center for Digital Trust"'
+keywords:
+  - ai-safety
+  - verifiable-oversight
+  - deterministic-attestation
+  - ed25519
+  - merkle-tree
+  - zero-disclosure
+  - autonomous-agents

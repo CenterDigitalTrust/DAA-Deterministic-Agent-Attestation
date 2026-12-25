@@ -1,5 +1,6 @@
 # DAA: Deterministic Agent Attestation
 
+[![DAA Verification & Red-Team CI](https://github.com/CenterDigitalTrust/DAA-Deterministic-Agent-Attestation/actions/workflows/ci.yml/badge.svg)](https://github.com/CenterDigitalTrust/DAA-Deterministic-Agent-Attestation/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Runtime](https://img.shields.io/badge/Node.js-%3E%3D18-brightgreen.svg)](verifier/verify-passport.mjs)
 [![Dependencies](https://img.shields.io/badge/Dependencies-0_(stdlib_only)-success.svg)](verifier/verify-passport.mjs)
@@ -110,6 +111,28 @@ node verifier/verify-passport.mjs examples/valid-passport.json examples/test-pub
 node verifier/verify-passport.mjs examples/tampered-passport.json examples/test-public-key.pem
 ```
 
+### Run the 8-vector Red-Team & Specification Test Suite (`node:test`, 0 deps)
+```bash
+node --test tests/red-team.test.mjs
+```
+
+### Run the Offline MCP Flight-Recorder Middleware Demo (3 batched tool calls → Zero-Disclosure Passport)
+```bash
+node examples/mcp-flight-recorder-demo.mjs
+```
+
+### Run the Single-Core Throughput Benchmark (1,000 iterations)
+```bash
+node verifier/benchmark.mjs 1000
+```
+
+| Operation (1,000 iterations, single CPU core, 0 GPU, 0 LLM calls) | Avg Latency | Throughput |
+|---|---:|---:|
+| **Double Ed25519 Attestation Signing** (`Canon` + SHA-256 + 2x Ed25519) | **0.245 ms** | **~4,089 passports/sec** |
+| **Full Offline Verification** (Schema + Key Pin + 2x Ed25519 + Merkle + Anchor) | **2.054 ms** (p95: 4.419 ms) | **~487 passports/sec** |
+
+*Measured locally on Node.js v24.16.0 with zero external dependencies (`node:crypto` stdlib only).*
+
 ```mermaid
 sequenceDiagram
     participant Auditor as Independent Safety Auditor
@@ -133,18 +156,27 @@ sequenceDiagram
 
 ```text
 DAA-Deterministic-Agent-Attestation/
-├── LICENSE                         # Apache-2.0 (NGO "Center for Digital Trust")
-├── README.md                       # Formal overview, diagrams, equations, and quickstart
-├── SECURITY.md                     # Threat model, attack matrix, and scope boundaries
+├── .github/workflows/
+│   └── ci.yml                       # Automated CI on Node.js 18, 20, and 22
+├── CITATION.cff                     # Academic citation metadata (BibTeX/APA)
+├── CONTRIBUTING.md                  # Contribution guidelines and zero-dependency invariants
+├── LICENSE                          # Apache-2.0 (NGO "Center for Digital Trust")
+├── README.md                        # Formal overview, diagrams, equations, benchmarks & quickstart
+├── SECURITY.md                      # Threat model, attack matrix, and scope boundaries
 ├── spec/
-│   ├── ARCHITECTURE.md             # Formal canonicalization, double-signing & Merkle spec
-│   └── passport-v1.schema.json     # JSON Schema (Draft 2020-12) for machine-transaction-passport/v1
+│   ├── ARCHITECTURE.md              # Formal canonicalization, double-signing & Merkle spec
+│   ├── passport-v1.schema.json      # JSON Schema (Draft 2020-12) for machine-transaction-passport/v1
+│   └── test-vectors.json            # Cross-language deterministic canonical & Merkle test vectors
 ├── verifier/
-│   └── verify-passport.mjs         # Zero-dependency offline Node.js verifier CLI
+│   ├── verify-passport.mjs          # Zero-dependency offline Node.js verifier CLI
+│   └── benchmark.mjs                # Single-core signing & verification throughput benchmark
+├── tests/
+│   └── red-team.test.mjs            # 8-case adversarial & spec compliance test suite (node:test)
 └── examples/
-    ├── test-public-key.pem         # Ephemeral Ed25519 test public key (signing key discarded)
-    ├── valid-passport.json         # Valid reference passport with 2-level Merkle proof
-    └── tampered-passport.json      # Identical copy with 1-byte tamper in contentSha256
+    ├── test-public-key.pem          # Ephemeral Ed25519 test public key (signing key discarded)
+    ├── valid-passport.json          # Valid reference passport with 2-level Merkle proof
+    ├── tampered-passport.json       # Identical copy with 1-byte tamper in contentSha256
+    └── mcp-flight-recorder-demo.mjs # End-to-end offline MCP tool-call attestation demo
 ```
 
 ---

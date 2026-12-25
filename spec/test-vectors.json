@@ -1,0 +1,50 @@
+{
+  "description": "Cross-language deterministic test vectors for DAA (machine-transaction-passport/v1). Implementations in Python, Rust, Go, or TypeScript must match these exact digests.",
+  "canonicalJsonVector": {
+    "inputA": {
+      "z": 0,
+      "a": {
+        "beta": true,
+        "alpha": [
+          3,
+          1,
+          2
+        ]
+      },
+      "m": "daa-v1"
+    },
+    "inputBReorderedWithNegZero": {
+      "m": "daa-v1",
+      "a": {
+        "alpha": [
+          3,
+          1,
+          2
+        ],
+        "beta": true
+      },
+      "z": 0
+    },
+    "expectedCanonicalJson": "{\"a\":{\"alpha\":[3,1,2],\"beta\":true},\"m\":\"daa-v1\",\"z\":0}",
+    "expectedSha256": "7ee9a63da94e583b901bfeb6d9fc83c51ec768e0c82e1875fc4235dc9fcb9424"
+  },
+  "sortedPairMerkleVector": {
+    "leaves": [
+      "2eaf71bd00c17e1a7e2062bc15573c0de78f8f62a89eba7d6ef5c8ecc1b4ee30",
+      "bcdb5ad4b859aaba9248243d7ccfaeeabfef861124d90c5998f6a722a40bb970",
+      "3045dc319d41726f03a2426e2891e140b604859d815b3b724db725cc54ee36c1"
+    ],
+    "targetLeaf": "2eaf71bd00c17e1a7e2062bc15573c0de78f8f62a89eba7d6ef5c8ecc1b4ee30",
+    "proofForTargetLeaf": [
+      {
+        "position": "right",
+        "data": "bcdb5ad4b859aaba9248243d7ccfaeeabfef861124d90c5998f6a722a40bb970"
+      },
+      {
+        "position": "right",
+        "data": "3045dc319d41726f03a2426e2891e140b604859d815b3b724db725cc54ee36c1"
+      }
+    ],
+    "expectedMerkleRoot": "79063d01df9fbd44982743e0bd2f26b9b614e00d91c62a9d2d405bf1e8f73a55"
+  }
+}
