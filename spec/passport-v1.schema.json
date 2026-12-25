@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://centerfordigitaltrust.org/schemas/machine-transaction-passport-v1.schema.json",
+  "title": "DAA Machine Transaction Passport v1",
+  "description": "Zero-Disclosure cryptographic attestation passport for deterministic AI agent oversight.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "issuer",
+    "notary",
+    "action",
+    "manifest",
+    "merkleRoot",
+    "merkleProof",
+    "anchor",
+    "passportSignature"
+  ],
+  "properties": {
+    "schema": {
+      "const": "machine-transaction-passport/v1"
+    },
+    "issuer": {
+      "type": "string",
+      "format": "uri",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "notary": {
+      "$ref": "#/$defs/ed25519KeyRef"
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "capabilityId", "executionMode", "createdAt"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ATTESTED", "VERIFIED", "RECORDED"]
+        },
+        "capabilityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "executionMode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "contentSha256",
+        "manifestHashSha256",
+        "signer",
+        "ed25519Signature"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "contentSha256": {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        "manifestHashSha256": {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        "signer": {
+          "$ref": "#/$defs/ed25519KeyRef"
+        },
+        "ed25519Signature": {
+          "$ref": "#/$defs/ed25519SigHex"
+        }
+      }
+    },
+    "merkleRoot": {
+      "$ref": "#/$defs/sha256Hex"
+    },
+    "merkleProof": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["position", "data"],
+        "properties": {
+          "position": {
+            "type": "string",
+            "enum": ["left", "right"]
+          },
+          "data": {
+            "$ref": "#/$defs/sha256Hex"
+          }
+        }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "logId", "trustedTimestampIso"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["simulated", "anchored", "pending", "failed"]
+        },
+        "logId": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "trustedTimestampIso": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        }
+      }
+    },
+    "passportSignature": {
+      "$ref": "#/$defs/ed25519SigHex"
+    }
+  },
+  "$defs": {
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "ed25519SigHex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{128}$"
+    },
+    "ed25519KeyRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keyId", "publicKeyHex"],
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "publicKeyHex": {
+          "type": "string",
+          "pattern": "^302a300506032b6570032100[a-f0-9]{64}$"
+        }
+      }
+    }
+  }
+}

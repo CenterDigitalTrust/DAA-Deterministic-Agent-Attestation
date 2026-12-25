@@ -1,0 +1,42 @@
+{
+  "schema": "machine-transaction-passport/v1",
+  "issuer": "https://centerfordigitaltrust.org/daa/v1",
+  "notary": {
+    "keyId": "daa-test-ed25519-v1",
+    "publicKeyHex": "302a300506032b65700321000cb8c2d24eda62858a404234e2febfcb9104084b45a6f32c3e86fa4fde8c761e"
+  },
+  "action": {
+    "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "status": "ATTESTED",
+    "capabilityId": "deterministic_json_validation",
+    "executionMode": "single_invocation",
+    "createdAt": "2026-12-25T06:30:00.000Z"
+  },
+  "manifest": {
+    "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "contentSha256": "a5592cc8e45e6e265067f27f9d78825e79e3e8137d538e3b0888afde57ecea38",
+    "manifestHashSha256": "72f3e3c7dae076bb3a95a81427f225e60cb729cc808552ec06622b5fd35fc8db",
+    "signer": {
+      "keyId": "daa-test-ed25519-v1",
+      "publicKeyHex": "302a300506032b65700321000cb8c2d24eda62858a404234e2febfcb9104084b45a6f32c3e86fa4fde8c761e"
+    },
+    "ed25519Signature": "630beabda8887ae5091cf17c9d0c19abf88b8f2e69a08d390e16bd88b9bd929030fbba7038cdcce795617cb0f76e41d7f11b447bc31f1eb76cacd6bea1101c0a"
+  },
+  "merkleRoot": "bac95bd2eb35fba11017d20c2c9af337d1d74f4f856e723af135b391cf13743a",
+  "merkleProof": [
+    {
+      "position": "right",
+      "data": "f52255f3e9186324f2bca73af685ce3d3dc47d9ec3d969f7b2e6cef65b229b3f"
+    },
+    {
+      "position": "right",
+      "data": "3e5a82b00db7b2adb88ebcc35a088387b0ad86fe84067f6321eaac572816c749"
+    }
+  ],
+  "anchor": {
+    "status": "anchored",
+    "logId": "transparency-log-batch-20261225-001",
+    "trustedTimestampIso": "2026-12-25T06:30:05.000Z"
+  },
+  "passportSignature": "e40a12609221221f84356ed32c4a0fbfbdbf7a4281015c34efd2c0ea19949915297afd714be1a3be5971468b27337095432e30a809792340ca8bf713b7e9fa03"
+}

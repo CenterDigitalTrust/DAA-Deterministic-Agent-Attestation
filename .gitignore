@@ -1,0 +1,9 @@
+.env
+.env.*
+*.key
+*.pem
+!examples/test-public-key.pem
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
