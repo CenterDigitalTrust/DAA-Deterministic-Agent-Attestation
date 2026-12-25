@@ -1,58 +1,101 @@
 # DAA Architecture Specification (`machine-transaction-passport/v1`)
 
-## 1. Design Goal
-
-**DAA (Deterministic Agent Attestation)** enables independent, offline, zero-LLM verification of actions performed by autonomous AI agents while preserving strict confidentiality through **Zero-Disclosure Proof Export**.
+This document specifies the formal cryptographic invariants of **DAA (Deterministic Agent Attestation)** for independent, zero-LLM, offline oversight of autonomous AI agents.
 
 ---
 
-## 2. Canonical JSON Hashing
+## 1. End-to-End Attestation Lifecycle
 
-Before signing or hashing any JSON object:
+```mermaid
+sequenceDiagram
+    participant Agent as Autonomous AI Agent
+    participant Runtime as Private Execution Runtime
+    participant Batcher as Deterministic Merkle Batcher
+    participant Log as Append-Only Transparency Log
+    participant Auditor as Offline Verifier
 
-1. All object keys are sorted recursively in lexicographical (UTF-16 code unit) order.
-2. Properties with value `undefined` are omitted.
-3. Non-finite numbers (`NaN`, `Infinity`, `-Infinity`) are rejected; `-0` is normalized to `0`.
-4. Arrays preserve element order; each element is recursively canonicalized.
-5. The resulting structure is serialized with `JSON.stringify` (no insignificant whitespace) and hashed with **SHA-256** over UTF-8 bytes, encoded as 64 lowercase hexadecimal characters.
-
-```text
-claimsHash = SHA-256( canonicalJson(claimsWithoutPassportSignature) )
+    Agent->>Runtime: Execute tool invocation / action
+    Runtime->>Runtime: Compute contentSha256 & manifestHashSha256
+    Runtime->>Runtime: Sign manifestHashSha256 (Ed25519)
+    Runtime->>Batcher: Submit manifestHashSha256 (Zero-Disclosure)
+    Batcher->>Batcher: Build sorted-pair SHA-256 Merkle tree
+    Batcher->>Log: Anchor merkleRoot -> receive logId & timestamp
+    Batcher->>Runtime: Return merkleRoot, merkleProof, anchor
+    Runtime->>Runtime: Canonicalize claims & sign passportSignature (Ed25519)
+    Runtime-->>Auditor: Export machine-transaction-passport/v1
+    Auditor->>Auditor: Verify offline against pinned public key (exit 0/1)
 ```
+
+---
+
+## 2. Deterministic Canonical JSON Hashing
+
+To guarantee identical digests across programming languages, operating systems, and JSON serializers, DAA defines a strict canonicalization operator $\mathrm{Canon}(\cdot)$:
+
+1. **Objects:** Keys are sorted recursively in ascending lexicographical UTF-16 code unit order; properties with value `undefined` are omitted.
+2. **Numbers:** Non-finite IEEE-754 values ($\mathrm{NaN}, +\infty, -\infty$) are rejected with an error; $-0$ is normalized to $0$.
+3. **Arrays:** Element ordering is preserved; each element is recursively canonicalized.
+4. **Encoding:** Compact UTF-8 JSON with zero insignificant whitespace.
+
+The canonical digest of any claim object $\mathcal{C}$ is:
+
+$$H_{\text{canon}}(\mathcal{C}) = \mathrm{SHA256}\!\left(\mathrm{UTF8}(\mathrm{Canon}(\mathcal{C}))\right) \in \{0\text{--}9, a\text{--}f\}^{64}$$
 
 ---
 
 ## 3. Double Ed25519 Signature Binding
 
-Every `machine-transaction-passport/v1` document carries **two** distinct Ed25519 signatures (128 lowercase hex characters each):
+Every `machine-transaction-passport/v1` carries **two** independent 64-byte (128 lowercase hex character) Ed25519 signatures:
 
-1. **Inner Manifest Signature (`manifest.ed25519Signature`):**
-   - Signed by `manifest.signer` over the UTF-8 hex string `manifest.manifestHashSha256`.
-   - Proves that the private execution manifest (which commits to `contentSha256` and execution context) was sealed at runtime.
-2. **Outer Passport Signature (`passportSignature`):**
-   - Signed by `notary` over `hashCanonicalJson(claims)` (every top-level field except `passportSignature`).
-   - Binds the public projection (`action`, `manifest`, `merkleRoot`, `merkleProof`, `anchor`) into a single immutable export.
+| Signature Field | Signed Message | Key Reference | Purpose |
+|---|---|---|---|
+| `manifest.ed25519Signature` | $\mathrm{UTF8}(\texttt{manifest.manifestHashSha256})$ | `manifest.signer` | Seals the private runtime manifest at execution time |
+| `passportSignature` | $\mathrm{UTF8}(H_{\text{canon}}(\mathcal{C}))$ | `notary` | Binds the exported Zero-Disclosure claims, Merkle path, and anchor |
 
-Public keys are represented in SPKI DER hex (`302a300506032b6570032100` + 32-byte raw Ed25519 public key) and **must** be verified against a pinned PEM public key supplied out-of-band by the verifier.
+Public keys are encoded as 44-byte SPKI DER hex strings matching:
+
+```text
+302a300506032b6570032100<64-lowercase-hex-raw-ed25519-key>
+```
+
+During offline verification, embedded keys are **never** self-trusted. Both `notary.publicKeyHex` and `manifest.signer.publicKeyHex` must match the SPKI DER hex derived from the auditor's out-of-band pinned PEM key:
+
+$$V_{\text{pin}} \iff \left(pk_{\text{notary}} = pk_{\text{pinned}}\right) \land \left(pk_{\text{signer}} = pk_{\text{pinned}}\right)$$
 
 ---
 
 ## 4. Sorted-Pair SHA-256 Merkle Inclusion Proofs
 
-Multiple attested manifests are grouped into a batch and committed into a binary SHA-256 Merkle tree using **sorted-pair hashing** (`sortPairs: true`):
+Batches of attested manifest digests $\{h_1, h_2, \dots, h_n\}$ are committed into a binary SHA-256 Merkle tree using **sorted-pair hashing** (`sortPairs: true`).
 
-- Leaf value: raw 32-byte buffer decoded from `manifest.manifestHashSha256`.
-- At each level of `merkleProof`, the current 32-byte hash `current` and sibling 32-byte hash `sibling` are compared lexicographically (`Buffer.compare(current, sibling) <= 0`), concatenated in sorted order, and hashed with SHA-256.
-- After processing all proof nodes, the resulting 32-byte buffer must equal `merkleRoot`.
+For any two 32-byte nodes $a, b \in \{0,1\}^{256}$:
 
-Sorted-pair hashing guarantees deterministic verification across implementations without ambiguity over left/right ordering.
+$$H_{\text{pair}}(a, b) = \mathrm{SHA256}\!\left(\min_{\text{lex}}(a, b) \;\|\; \max_{\text{lex}}(a, b)\right)$$
+
+Given leaf $x_0 = \mathrm{bytes}(\texttt{manifest.manifestHashSha256})$ and proof array $\pi = [(p_1, s_1), \dots, (p_k, s_k)]$ ($0 \le k \le 64$):
+
+$$x_i = H_{\text{pair}}(x_{i-1}, \mathrm{bytes}(s_i)) \quad \forall\, i \in \{1, \dots, k\}$$
+
+$$V_{\text{merkle}} \iff \mathrm{hex}(x_k) = \texttt{merkleRoot}$$
+
+Because pair ordering is determined solely by lexicographical byte comparison, verification is immune to left/right encoding ambiguities across independent verifier implementations.
 
 ---
 
-## 5. Zero-Disclosure Proof Export
+## 5. Anchor Consistency Invariant
 
-Internal agent runtimes often handle sensitive documents, tool arguments, credentials, or personal data. Under DAA's **Zero-Disclosure Proof Export** invariant:
+Without making any network call, the offline verifier enforces strict internal consistency on the `anchor` block:
 
-- Raw inputs, raw outputs, storage URIs, and personal/client metadata **never** enter the exported passport.
-- Only `contentSha256`, `manifestHashSha256`, `merkleRoot`, `merkleProof`, key identifiers, and minimal action metadata are exported.
-- An external oversight body can confirm authenticity, immutability, and batch membership completely offline using only the passport JSON and pinned public key.
+$$V_{\text{anchor}} \iff \begin{cases} \texttt{anchor.logId} \neq \text{null} \;\land\; \neg\,\mathrm{startsWith}(\texttt{anchor.logId}, \text{"dryrun\_"}) & \text{if } \texttt{anchor.status} = \text{"anchored"} \\ \texttt{anchor.logId} = \text{null} & \text{otherwise} \end{cases}$$
+
+This prevents simulated or unanchored records from masquerading as finalized transparency-log entries.
+
+---
+
+## 6. Zero-Disclosure Proof Export Invariant
+
+Let $\mathcal{D}_{\text{private}}$ be the full runtime execution record (raw prompts, model outputs, tool arguments, file/storage URIs, user/client metadata) and $\mathcal{E}(\mathcal{D}_{\text{private}}) = P$ be the exported passport. DAA enforces:
+
+$$\mathcal{E}(\mathcal{D}_{\text{private}}) \cap \left\{\text{raw payloads},\; \text{storage URIs},\; \text{PII}\right\} = \varnothing$$
+
+Only collision-resistant SHA-256 commitments (`contentSha256`, `manifestHashSha256`), Ed25519 signatures, Merkle inclusion paths, and minimal non-sensitive action metadata cross the trust boundary.

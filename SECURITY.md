@@ -1,37 +1,34 @@
 # Security & Threat Model
 
-This document defines the security guarantees and explicit boundaries of **DAA: Deterministic Agent Attestation** (`machine-transaction-passport/v1`).
+This document defines the formal threat model, cryptographic guarantees, and explicit perimeter boundaries of **DAA: Deterministic Agent Attestation** (`machine-transaction-passport/v1`).
 
 ---
 
-## 1. Security Guarantees (In-Scope)
+## 1. Threat Matrix (In-Scope Defenses)
 
-When verified offline using `verifier/verify-passport.mjs` against an out-of-band **pinned Ed25519 public key**, a `VALID` verdict guarantees:
-
-1. **Post-Issuance Tamper Resistance (SHA-256 + Ed25519):**
-   Any single-bit modification to the attested action metadata, content digest (`contentSha256`), manifest digest (`manifestHashSha256`), Merkle root, Merkle proof, or anchor record invalidates `passportSignature` or `manifest.ed25519Signature`.
-2. **Protection Against Self-Signed Key Substitution:**
-   The verifier **never** trusts an embedded `publicKeyHex` on its own. Both `notary.publicKeyHex` and `manifest.signer.publicKeyHex` must match a caller-supplied pinned public key (`test-public-key.pem` in the offline example, or an auditor's pinned key registry in production).
-3. **Deterministic Batch Membership (Sorted-Pair SHA-256 Merkle Proof):**
-   The `merkleProof` deterministically proves that `manifest.manifestHashSha256` was included in the batch summarized by `merkleRoot`, preventing selective deletion or silent log rewriting after batch closure.
-4. **Canonical Serialization Determinism:**
-   Recursive lexicographical key sorting and rejection of non-finite numbers eliminate JSON formatting ambiguity and signature malleability across platforms.
-5. **Zero-Disclosure Proof Export (Confidentiality by Construction):**
-   Exported passports omit raw prompts, tool outputs, internal file/storage URIs, and user/client identifiers. Third-party safety auditors can verify integrity and inclusion without gaining access to sensitive operational data.
+| Attack Vector | Adversary Goal | DAA Cryptographic Defense | Verification Check |
+|---|---|---|---|
+| **Post-Hoc Log Tampering** | Alter action status, timestamp, capability, or content digest after execution | Canonical JSON SHA-256 + outer Ed25519 `passportSignature` | `passportSignature === true` |
+| **Manifest Forgery** | Fabricate an execution manifest hash without runtime authorization | Inner Ed25519 `manifest.ed25519Signature` over `manifestHashSha256` | `manifestSignature === true` |
+| **Self-Signed Key Substitution** | Re-sign a forged passport using an attacker-controlled Ed25519 key embedded in JSON | Out-of-band pinned public key comparison (`pinned-public-key.pem`) | `pinnedKeyMatch === true` |
+| **Selective Omission / Batch Rewriting** | Claim a manifest belonged to an anchored batch without inclusion | Sorted-pair SHA-256 Merkle inclusion proof (`<= 64` levels) | `merkleProof === true` |
+| **Simulated Anchor Spoofing** | Present a dry-run or unanchored record as an anchored log entry | Strict `anchor.status` vs `anchor.logId` consistency rule | `anchorConsistent === true` |
+| **JSON Serialization Malleability** | Exploit key reordering, whitespace, or `-0` / `NaN` ambiguity | Strict recursive `Canon()` serialization + schema validation | `structureValid === true` |
+| **Confidential Data Exfiltration via Audit** | Extract prompts, payloads, storage URIs, or PII from exported proofs | **Zero-Disclosure Proof Export** (commitments & proofs only) | Schema `additionalProperties: false` |
 
 ---
 
-## 2. Out-of-Scope Threats
+## 2. Out-of-Scope Threats (Explicit Boundaries)
 
-DAA is a cryptographic attestation layer, not a complete containment sandbox. The following threats lie outside the verifier's perimeter and require complementary safeguards:
+DAA is a deterministic cryptographic attestation layer, not a full execution sandbox. The following risks require complementary operational controls:
 
-- **Signing Key Compromise:** If an attacker steals the issuer's or runtime's Ed25519 signing key before revocation, they can forge valid passports until the key is revoked in the auditor's pinned key registry. Mitigation: hardware-backed key storage (HSM/KMS) and short key-rotation windows.
-- **Pre-Attestation Equivocation / Omission:** If a compromised agent runtime suppresses an action before recording a manifest, the verifier cannot detect an unrecorded event without an external transparency log or hardware execution boundary.
-- **Semantic Correctness of Agent Behavior:** DAA proves *that* a specific canonical action hash was recorded and signed by a trusted key at a point in time; it does not evaluate whether the underlying model decision was aligned or truthful.
-- **Network Availability of External Transparency Logs:** Offline verification checks internal anchor consistency (`anchor.status` vs `anchor.logId`) without making network calls; online inclusion checks against an external transparency log are optional and separate.
+1. **Signing Key Compromise:** If an adversary exfiltrates an active Ed25519 signing key before revocation, forged passports signed by that key remain valid until the key is removed from the auditor's pinned key registry. *Mitigation:* HSM/KMS key custody and short key-rotation intervals.
+2. **Pre-Attestation Omission (Runtime Compromise):** If a compromised runtime never submits an action to the attestation layer, offline verification of other passports cannot detect the unrecorded event without an external transparency log or hardware execution boundary.
+3. **Semantic Alignment of Agent Decisions:** DAA cryptographically proves *what* canonical action digest was attested and *when* it was batched — it does not judge whether an underlying AI decision was benign or aligned.
+4. **Online Availability of External Transparency Logs:** `verifier/verify-passport.mjs` operates 100% offline with zero network calls; checking `merkleRoot` against an external transparency log requires a separate online query.
 
 ---
 
-## 3. Reporting Vulnerabilities
+## 3. Responsible Disclosure
 
-Please report cryptographic or specification vulnerabilities responsibly to **NGO "Center for Digital Trust"** via the repository security advisory channel without publishing exploit details prior to a coordinated fix.
+Please report cryptographic or specification vulnerabilities to **NGO "Center for Digital Trust"** via the repository's private security advisory mechanism prior to public disclosure.
