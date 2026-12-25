@@ -1,61 +1,101 @@
 #!/usr/bin/env node
 /**
- * DAA Offline Verification & Signing Throughput Benchmark
- * Zero external dependencies (node:crypto, node:fs, node:perf_hooks).
+ * DAA Hardened Offline Verification & Signing Benchmark
+ * Zero external dependencies (node:crypto, node:fs, node:os, node:perf_hooks).
  *
  * Usage:
  *   node verifier/benchmark.mjs [iterations]
  */
 
-import { generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
+import os from "node:os";
 import { performance } from "node:perf_hooks";
-import { hashCanonicalJson, verifyPassportOffline } from "./verify-passport.mjs";
+import {
+  createSaltedManifest,
+  createSignedPassport,
+  generateEphemeralKeyPair,
+  signCheckpoint,
+} from "./generate-passport.mjs";
+import { verifyPassportOffline } from "./verify-passport.mjs";
 
 const iterations = Math.max(100, Number(process.argv[2] ?? 1000));
 const passport = JSON.parse(readFileSync("examples/valid-passport.json", "utf8"));
-const pubPem = readFileSync("examples/test-public-key.pem", "utf8");
+const pinnedKeys = {
+  signerPublicKeyPem: readFileSync("examples/test-signer-public.pem", "utf8"),
+  notaryPublicKeyPem: readFileSync("examples/test-notary-public.pem", "utf8"),
+  logPublicKeyPem: readFileSync("examples/test-log-public.pem", "utf8"),
+};
 
 // Warm-up
 for (let i = 0; i < 50; i++) {
-  const r = verifyPassportOffline(passport, pubPem);
-  if (!r.valid) throw new Error("Benchmark reference passport failed verification");
+  const r = verifyPassportOffline(passport, pinnedKeys);
+  if (!r.valid || !r.anchorVerified) {
+    throw new Error("Reference passport failed warm-up verification");
+  }
 }
 
-// 1. Offline Verification Benchmark (schema + key pin + 2x Ed25519 + Merkle + anchor)
+// 1. Full 3-Key Offline Verification (strict nested schema + 3x Ed25519 + 0x00/0x01 Merkle + checkpoint)
 const verifyLatencies = [];
 const t0 = performance.now();
 for (let i = 0; i < iterations; i++) {
   const s = performance.now();
-  const r = verifyPassportOffline(passport, pubPem);
-  if (!r.valid) throw new Error("Unexpected invalid result during benchmark");
+  const r = verifyPassportOffline(passport, pinnedKeys);
+  if (!r.valid || !r.anchorVerified) throw new Error("Unexpected invalid result");
   verifyLatencies.push(performance.now() - s);
 }
 const verifyTotalMs = performance.now() - t0;
 verifyLatencies.sort((a, b) => a - b);
 
-// 2. Attestation Signing Benchmark (canonical JSON + SHA-256 + 2x Ed25519)
-const { privateKey } = generateKeyPairSync("ed25519");
-const { passportSignature: _unused, ...claims } = passport;
+// 2. Full 3-Key Attestation Issuance (32-byte salted SHA-256 + 3x domain-separated Ed25519)
+const signerKey = generateEphemeralKeyPair("bench-signer");
+const notaryKey = generateEphemeralKeyPair("bench-notary");
+const logKey = generateEphemeralKeyPair("bench-log");
+
 const t1 = performance.now();
 for (let i = 0; i < iterations; i++) {
-  sign(null, Buffer.from(claims.manifest.manifestHashSha256, "utf8"), privateKey);
-  sign(null, Buffer.from(hashCanonicalJson(claims), "utf8"), privateKey);
+  const { manifest } = createSaltedManifest({
+    content: "benchmark-agent-payload",
+    capabilityId: "benchmark_op",
+    signerKey,
+  });
+  const cp = signCheckpoint({
+    logId: "bench-log",
+    treeSize: 1,
+    rootHash: passport.merkleRoot,
+    timestamp: "2026-12-25T07:00:05.000Z",
+    logKey,
+  });
+  createSignedPassport({
+    notaryKey,
+    action: passport.action,
+    manifest,
+    merkleRoot: passport.merkleRoot,
+    merkleProof: passport.merkleProof,
+    anchor: { status: "anchored", checkpoint: cp },
+  });
 }
 const signTotalMs = performance.now() - t1;
 
+const cpus = os.cpus();
+const cpuModel = (cpus[0]?.model ?? "unknown").trim();
+
 const summary = {
-  runtime: `Node.js ${process.version}`,
+  environment: {
+    cpuModel,
+    logicalCores: cpus.length,
+    platform: `${os.platform()} ${os.arch()}`,
+    runtime: `Node.js ${process.version}`,
+  },
   iterations,
   externalDependencies: 0,
   llmCalls: 0,
-  verification: {
+  verification3Key: {
     totalMs: Number(verifyTotalMs.toFixed(2)),
     avgMs: Number((verifyTotalMs / iterations).toFixed(3)),
     p95Ms: Number((verifyLatencies[Math.floor(iterations * 0.95)] ?? 0).toFixed(3)),
     passportsPerSec: Math.round((iterations / verifyTotalMs) * 1000),
   },
-  signing: {
+  issuance3Key: {
     totalMs: Number(signTotalMs.toFixed(2)),
     avgMs: Number((signTotalMs / iterations).toFixed(3)),
     passportsPerSec: Math.round((iterations / signTotalMs) * 1000),

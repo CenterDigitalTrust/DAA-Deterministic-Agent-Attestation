@@ -3,31 +3,28 @@
  * DAA Offline MCP Flight-Recorder Middleware Demo (0 external dependencies)
  *
  * Demonstrates end-to-end Zero-Disclosure Proof Export for 3 simulated MCP tool calls:
- *   1. Intercepts confidential tool inputs/outputs inside the private runtime boundary.
- *   2. Seals each invocation into a SHA-256 + Ed25519 manifest without exporting raw payloads.
- *   3. Batches all 3 manifests into a sorted-pair SHA-256 Merkle tree.
- *   4. Exports a machine-transaction-passport/v1 for invocation #2 and verifies it offline.
+ *   1. Uses 3 distinct ephemeral Ed25519 keys (runtime signer, notary, demonstration transparency log).
+ *   2. Salted content commitments (32-byte private salt per call) prevent dictionary preimage attacks.
+ *   3. Batches all 3 manifests into an RFC 6962-style 0x00/0x01 sorted-pair Merkle tree.
+ *   4. Signs a clearly labeled DEMONSTRATION checkpoint (not an external production log) and verifies offline.
  */
 
-import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { hashCanonicalJson, verifyPassportOffline } from "../verifier/verify-passport.mjs";
+import { randomUUID } from "node:crypto";
+import {
+  buildDomainSeparatedMerkleBatch,
+  createSaltedManifest,
+  createSignedPassport,
+  generateEphemeralKeyPair,
+  signCheckpoint,
+} from "../verifier/generate-passport.mjs";
+import { verifyPassportOffline } from "../verifier/verify-passport.mjs";
 
-function sha256Hex(str) {
-  return createHash("sha256").update(str, "utf8").digest("hex");
-}
+// 3 distinct ephemeral in-memory keys (never written to disk)
+const signerKey = generateEphemeralKeyPair("demo-mcp-runtime-signer-v1");
+const notaryKey = generateEphemeralKeyPair("demo-daa-notary-v1");
+const demoLogKey = generateEphemeralKeyPair("demo-only-local-log-v1");
 
-function pairHash(aBuf, bBuf) {
-  const pair = Buffer.compare(aBuf, bBuf) <= 0 ? Buffer.concat([aBuf, bBuf]) : Buffer.concat([bBuf, aBuf]);
-  return createHash("sha256").update(pair).digest();
-}
-
-// Ephemeral in-memory Ed25519 runtime keypair (never written to disk)
-const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-const pubPem = publicKey.export({ format: "pem", type: "spki" }).toString();
-const pubHex = publicKey.export({ format: "der", type: "spki" }).toString("hex");
-const keyRef = { keyId: "mcp-flight-recorder-demo-v1", publicKeyHex: pubHex };
-
-// Step 1: Simulated confidential MCP tool invocations inside private runtime
+// Step 1: Simulated confidential MCP tool invocations inside private runtime boundary
 const privateInvocations = [
   {
     tool: "read_policy_doc",
@@ -46,39 +43,34 @@ const privateInvocations = [
   },
 ];
 
-// Step 2: Seal each invocation deterministically into a runtime manifest
-const sealed = privateInvocations.map((inv, idx) => {
-  const contentSha256 = hashCanonicalJson({ input: inv.secretInput, output: inv.secretOutput });
-  const manifestId = randomUUID();
-  const manifestHashSha256 = sha256Hex(`manifest:${manifestId}:${inv.tool}:${contentSha256}`);
-  const ed25519Signature = sign(null, Buffer.from(manifestHashSha256, "utf8"), privateKey).toString("hex");
-  return {
-    index: idx,
-    tool: inv.tool,
-    actionId: randomUUID(),
-    manifestId,
-    contentSha256,
-    manifestHashSha256,
-    ed25519Signature,
-  };
+// Step 2: Seal each invocation with a unique 32-byte private salt + domain-separated manifest signature
+const sealed = privateInvocations.map((inv) => {
+  const { manifest, privateSaltHex } = createSaltedManifest({
+    content: JSON.stringify({ input: inv.secretInput, output: inv.secretOutput }),
+    capabilityId: `mcp:${inv.tool}`,
+    signerKey,
+  });
+  return { tool: inv.tool, actionId: randomUUID(), manifest, privateSaltHex };
 });
 
-// Step 3: Build a 3-leaf sorted-pair SHA-256 Merkle batch
-const leaves = sealed.map((s) => Buffer.from(s.manifestHashSha256, "hex"));
-const node01 = pairHash(leaves[0], leaves[1]);
-const merkleRoot = pairHash(node01, leaves[2]).toString("hex");
+// Step 3: Build a 3-leaf domain-separated sorted-pair Merkle batch (0x00 leaf / 0x01 node)
+const batch = buildDomainSeparatedMerkleBatch(
+  sealed.map((s) => s.manifest.manifestHashSha256),
+);
 
-// Export Zero-Disclosure passport for invocation #2 (index 1: validate_json_schema)
-const target = sealed[1];
-const merkleProofForTarget = [
-  { position: "left", data: leaves[0].toString("hex") },
-  { position: "right", data: leaves[2].toString("hex") },
-];
+// Step 4: Sign a clearly labeled DEMONSTRATION checkpoint with the separate demo log key
+const targetIndex = 1;
+const target = sealed[targetIndex];
+const demoCheckpoint = signCheckpoint({
+  logId: "demonstration-local-transparency-log",
+  treeSize: batch.treeSize,
+  rootHash: batch.merkleRoot,
+  timestamp: new Date().toISOString(),
+  logKey: demoLogKey,
+});
 
-const claims = {
-  schema: "machine-transaction-passport/v1",
-  issuer: "https://centerfordigitaltrust.org/daa/v1",
-  notary: keyRef,
+const exportedPassport = createSignedPassport({
+  notaryKey,
   action: {
     id: target.actionId,
     status: "ATTESTED",
@@ -86,42 +78,38 @@ const claims = {
     executionMode: "mcp_flight_recorder",
     createdAt: new Date().toISOString(),
   },
-  manifest: {
-    id: target.manifestId,
-    contentSha256: target.contentSha256,
-    manifestHashSha256: target.manifestHashSha256,
-    signer: keyRef,
-    ed25519Signature: target.ed25519Signature,
-  },
-  merkleRoot,
-  merkleProof: merkleProofForTarget,
+  manifest: target.manifest,
+  merkleRoot: batch.merkleRoot,
+  merkleProof: batch.getProof(targetIndex),
   anchor: {
     status: "anchored",
-    logId: "demo-transparency-log-batch-001",
-    trustedTimestampIso: new Date().toISOString(),
+    checkpoint: demoCheckpoint,
   },
-};
+});
 
-const passportSignature = sign(null, Buffer.from(hashCanonicalJson(claims), "utf8"), privateKey).toString("hex");
-const exportedPassport = { ...claims, passportSignature };
-
-// Step 4: Verify exported passport offline AND verify Zero-Disclosure invariant
+// Step 5: Verify offline against all 3 pinned public keys AND assert zero secret/salt leakage
 const exportedJson = JSON.stringify(exportedPassport);
 const zeroDisclosureClean =
   !exportedJson.includes("CONFIDENTIAL") &&
   !exportedJson.includes("DO NOT EXPORT") &&
   !exportedJson.includes("auditor@example.org") &&
-  !exportedJson.includes("model-eval-42");
+  !exportedJson.includes("model-eval-42") &&
+  !exportedJson.includes(target.privateSaltHex);
 
-const verdict = verifyPassportOffline(exportedPassport, pubPem);
+const verdict = verifyPassportOffline(exportedPassport, {
+  signerPublicKeyPem: signerKey.publicKeyPem,
+  notaryPublicKeyPem: notaryKey.publicKeyPem,
+  logPublicKeyPem: demoLogKey.publicKeyPem,
+});
 
 console.log(
   JSON.stringify(
     {
       demo: "mcp-flight-recorder-zero-disclosure",
+      demonstrationCheckpointOnly: true,
       batchedToolCalls: sealed.length,
       attestedTool: target.tool,
-      merkleRoot,
+      merkleRoot: batch.merkleRoot,
       zeroDisclosureClean,
       offlineVerification: verdict,
     },
@@ -130,6 +118,6 @@ console.log(
   ),
 );
 
-if (!verdict.valid || !zeroDisclosureClean) {
+if (!verdict.valid || !verdict.anchorVerified || !zeroDisclosureClean) {
   process.exit(1);
 }

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://centerfordigitaltrust.org/schemas/machine-transaction-passport-v1.schema.json",
-  "title": "DAA Machine Transaction Passport v1",
-  "description": "Zero-Disclosure cryptographic attestation passport for deterministic AI agent oversight.",
+  "title": "DAA Machine Transaction Passport v1 (Hardened Format)",
+  "description": "Zero-Disclosure cryptographic attestation passport with domain-separated signatures, RFC 6962-style Merkle hashing, salted content commitments, and signed transparency-log checkpoints. Breaking change from the initial v1 draft.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -54,7 +54,8 @@
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time"
+          "format": "date-time",
+          "description": "Self-asserted creation timestamp supplied by the signer; corroborated independently only via a signed transparency-log checkpoint."
         }
       }
     },
@@ -74,7 +75,8 @@
           "format": "uuid"
         },
         "contentSha256": {
-          "$ref": "#/$defs/sha256Hex"
+          "$ref": "#/$defs/sha256Hex",
+          "description": "SHA-256(32-byte private salt || content). The salt never leaves the private runtime."
         },
         "manifestHashSha256": {
           "$ref": "#/$defs/sha256Hex"
@@ -83,7 +85,8 @@
           "$ref": "#/$defs/ed25519KeyRef"
         },
         "ed25519Signature": {
-          "$ref": "#/$defs/ed25519SigHex"
+          "$ref": "#/$defs/ed25519SigHex",
+          "description": "Ed25519 signature over UTF-8(\"daa:v1:manifest:\" + manifestHashSha256)."
         }
       }
     },
@@ -93,43 +96,45 @@
     "merkleProof": {
       "type": "array",
       "maxItems": 64,
+      "description": "Ordered list of 32-byte sibling node digests (64 lowercase hex chars each) from leaf to root. No position field is used because pairs are sorted lexicographically with 0x01 domain separation.",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["position", "data"],
-        "properties": {
-          "position": {
-            "type": "string",
-            "enum": ["left", "right"]
-          },
-          "data": {
-            "$ref": "#/$defs/sha256Hex"
-          }
-        }
+        "$ref": "#/$defs/sha256Hex"
       }
     },
     "anchor": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "logId", "trustedTimestampIso"],
+      "required": ["status", "checkpoint"],
       "properties": {
         "status": {
           "type": "string",
           "enum": ["simulated", "anchored", "pending", "failed"]
         },
-        "logId": {
-          "type": ["string", "null"],
-          "minLength": 1,
-          "maxLength": 160
-        },
-        "trustedTimestampIso": {
-          "type": ["string", "null"],
-          "format": "date-time"
+        "checkpoint": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/signedCheckpoint" }
+          ]
+        }
+      },
+      "if": {
+        "properties": { "status": { "const": "anchored" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "checkpoint": { "$ref": "#/$defs/signedCheckpoint" }
+        }
+      },
+      "else": {
+        "properties": {
+          "checkpoint": { "type": "null" }
         }
       }
     },
     "passportSignature": {
-      "$ref": "#/$defs/ed25519SigHex"
+      "$ref": "#/$defs/ed25519SigHex",
+      "description": "Ed25519 signature by notary over UTF-8(\"daa:v1:passport:\" + SHA256(canonicalJson(claims)))."
     }
   },
   "$defs": {
@@ -154,6 +159,50 @@
         "publicKeyHex": {
           "type": "string",
           "pattern": "^302a300506032b6570032100[a-f0-9]{64}$"
+        }
+      }
+    },
+    "signedCheckpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "logId",
+        "treeSize",
+        "rootHash",
+        "timestamp",
+        "logKeyId",
+        "logPublicKeyHex",
+        "signature"
+      ],
+      "properties": {
+        "logId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "treeSize": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rootHash": {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "logKeyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "logPublicKeyHex": {
+          "type": "string",
+          "pattern": "^302a300506032b6570032100[a-f0-9]{64}$"
+        },
+        "signature": {
+          "$ref": "#/$defs/ed25519SigHex",
+          "description": "Ed25519 signature by the transparency log key over UTF-8(\"daa:v1:checkpoint:\" + SHA256(canonicalJson(checkpointWithoutSignature)))."
         }
       }
     }

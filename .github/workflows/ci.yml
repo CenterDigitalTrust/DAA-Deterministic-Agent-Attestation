@@ -2,7 +2,7 @@ name: DAA Verification & Red-Team CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "hardening/**"]
   pull_request:
     branches: [main]
 
@@ -25,20 +25,38 @@ jobs:
       - name: Run Red-Team & Specification Test Suite (0 external deps)
         run: node --test tests/red-team.test.mjs
 
-      - name: CLI Check — Valid Reference Passport (expect exit 0)
-        run: node verifier/verify-passport.mjs examples/valid-passport.json examples/test-public-key.pem
+      - name: CLI Check — Valid 3-Key Anchored Passport (expect exit 0)
+        run: >
+          node verifier/verify-passport.mjs examples/valid-passport.json
+          --signer examples/test-signer-public.pem
+          --notary examples/test-notary-public.pem
+          --log examples/test-log-public.pem
 
-      - name: CLI Check — Tampered Passport Rejection (expect exit 1)
+      - name: CLI Check — Anchored Passport Without Log Key Rejected (expect exit 1)
         run: |
-          if node verifier/verify-passport.mjs examples/tampered-passport.json examples/test-public-key.pem; then
+          if node verifier/verify-passport.mjs examples/valid-passport.json \
+            --signer examples/test-signer-public.pem \
+            --notary examples/test-notary-public.pem; then
+            echo "ERROR: anchored passport unexpectedly passed without log key!"
+            exit 1
+          else
+            echo "OK: anchored passport rejected without pinned log key"
+          fi
+
+      - name: CLI Check — Tampered Passport Rejected (expect exit 1)
+        run: |
+          if node verifier/verify-passport.mjs examples/tampered-passport.json \
+            --signer examples/test-signer-public.pem \
+            --notary examples/test-notary-public.pem \
+            --log examples/test-log-public.pem; then
             echo "ERROR: tampered passport unexpectedly passed!"
             exit 1
           else
             echo "OK: tampered passport rejected as INVALID"
           fi
 
-      - name: Run Offline MCP Flight-Recorder Demo
+      - name: Run Offline MCP Flight-Recorder Demo (demonstration checkpoint)
         run: node examples/mcp-flight-recorder-demo.mjs
 
-      - name: Run Offline Verification Benchmark (500 iterations)
+      - name: Run Hardware-Tagged Benchmark (500 iterations)
         run: node verifier/benchmark.mjs 500

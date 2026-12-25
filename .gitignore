@@ -2,7 +2,7 @@
 .env.*
 *.key
 *.pem
-!examples/test-public-key.pem
+!examples/test-*-public.pem
 node_modules/
 *.log
 .DS_Store

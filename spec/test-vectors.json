@@ -1,8 +1,9 @@
 {
-  "description": "Cross-language deterministic test vectors for DAA (machine-transaction-passport/v1). Implementations in Python, Rust, Go, or TypeScript must match these exact digests.",
+  "description": "Cross-language deterministic test vectors for DAA (hardened machine-transaction-passport/v1). Implementations in any language must reproduce exact canonical JSON strings, salted SHA-256 commitments, and 0x00/0x01 domain-separated Merkle roots.",
   "canonicalJsonVector": {
+    "note": "inputA.z is encoded as literal JSON -0; canonicalJson MUST normalize IEEE-754 -0 to 0 and match expectedCanonicalJson byte-for-byte.",
     "inputA": {
-      "z": 0,
+      "z": -0,
       "a": {
         "beta": true,
         "alpha": [
@@ -13,38 +14,28 @@
       },
       "m": "daa-v1"
     },
-    "inputBReorderedWithNegZero": {
-      "m": "daa-v1",
-      "a": {
-        "alpha": [
-          3,
-          1,
-          2
-        ],
-        "beta": true
-      },
-      "z": 0
-    },
     "expectedCanonicalJson": "{\"a\":{\"alpha\":[3,1,2],\"beta\":true},\"m\":\"daa-v1\",\"z\":0}",
     "expectedSha256": "7ee9a63da94e583b901bfeb6d9fc83c51ec768e0c82e1875fc4235dc9fcb9424"
   },
-  "sortedPairMerkleVector": {
-    "leaves": [
-      "2eaf71bd00c17e1a7e2062bc15573c0de78f8f62a89eba7d6ef5c8ecc1b4ee30",
-      "bcdb5ad4b859aaba9248243d7ccfaeeabfef861124d90c5998f6a722a40bb970",
-      "3045dc319d41726f03a2426e2891e140b604859d815b3b724db725cc54ee36c1"
+  "saltedContentVector": {
+    "saltHex": "abababababababababababababababababababababababababababababababab",
+    "contentUtf8": "hello",
+    "expectedContentSha256": "7fdaee8aa0b178e6d76353cc5ebd63a02e5ddf9d8a8a82557094dd9e078c81b3"
+  },
+  "domainSeparatedMerkleVector": {
+    "leafRule": "SHA-256(0x00 || manifestHashBytes)",
+    "nodeRule": "SHA-256(0x01 || min_lex(a, b) || max_lex(a, b))",
+    "manifestHashes": [
+      "eae13f8c2526e3b73ed4aecdd0bb744b7fa2ccb527024202f5c62e95d82368aa",
+      "34bcf08410ec775b6f48ca374445a437473f2a0602d74e39d8a0144487b5edaa",
+      "149b9992b188d36e5f472b83a777b5bdb9d99755a36728de63f5fc5fda8450eb"
     ],
-    "targetLeaf": "2eaf71bd00c17e1a7e2062bc15573c0de78f8f62a89eba7d6ef5c8ecc1b4ee30",
-    "proofForTargetLeaf": [
-      {
-        "position": "right",
-        "data": "bcdb5ad4b859aaba9248243d7ccfaeeabfef861124d90c5998f6a722a40bb970"
-      },
-      {
-        "position": "right",
-        "data": "3045dc319d41726f03a2426e2891e140b604859d815b3b724db725cc54ee36c1"
-      }
+    "targetManifestHash": "eae13f8c2526e3b73ed4aecdd0bb744b7fa2ccb527024202f5c62e95d82368aa",
+    "targetLeafHash": "cc3d3cfd9dafa8740115621d41f12ce19b23905bbf01267a4aef35939efe0ff1",
+    "proofForTarget": [
+      "382901159619af9d08febff92d2da06d02db6d6e9043d62931d26b7ae3a0aa2d",
+      "1b949510165949c5f2f7c26621fd2855d23c7ae842eaf20749e0f4605e267f89"
     ],
-    "expectedMerkleRoot": "79063d01df9fbd44982743e0bd2f26b9b614e00d91c62a9d2d405bf1e8f73a55"
+    "expectedMerkleRoot": "465b0dc398e315b9d787f1b7ac87192ce6c0d3fe7b7953ab7c36a8085449073c"
   }
 }

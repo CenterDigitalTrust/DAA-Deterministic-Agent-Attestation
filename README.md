@@ -2,54 +2,59 @@
 
 [![DAA Verification & Red-Team CI](https://github.com/CenterDigitalTrust/DAA-Deterministic-Agent-Attestation/actions/workflows/ci.yml/badge.svg)](https://github.com/CenterDigitalTrust/DAA-Deterministic-Agent-Attestation/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Runtime](https://img.shields.io/badge/Node.js-%3E%3D18-brightgreen.svg)](verifier/verify-passport.mjs)
+[![Runtime](https://img.shields.io/badge/Node.js-18_%7C_20_%7C_22-brightgreen.svg)](verifier/verify-passport.mjs)
 [![Dependencies](https://img.shields.io/badge/Dependencies-0_(stdlib_only)-success.svg)](verifier/verify-passport.mjs)
 [![Oversight](https://img.shields.io/badge/AI_Safety-Zero--LLM_Deterministic_Oversight-8a2be2.svg)](spec/ARCHITECTURE.md)
 [![Privacy](https://img.shields.io/badge/Export-Zero--Disclosure_Proof-0ea5e9.svg)](spec/passport-v1.schema.json)
 
-> **Tamper-evident, zero-LLM cryptographic attestation and offline verification for autonomous AI agent oversight.**  
+> **Tamper-evident, zero-LLM cryptographic attestation and offline verifier for autonomous AI agent oversight.**  
 > Maintained by **NGO "Center for Digital Trust"** under the Apache-2.0 License.
 
+> **Breaking Change Notice:** This hardened passport format is **not backwards-compatible** with the initial v1 draft. It introduces domain-separated signatures (`daa:v1:manifest:`, `daa:v1:passport:`, `daa:v1:checkpoint:`), distinct pinned Ed25519 keys for signer, notary, and transparency log, RFC 6962-style Merkle domain separation (`0x00` leaf / `0x01` node) without a `position` field, signed `anchor.checkpoint` objects, strict nested `additionalProperties: false` enforcement, and 32-byte privately salted content commitments.
+
 ---
 
-## 1. The AI Safety Problem: Why Deterministic Oversight Matters
+## 1. Motivation: Deterministic Oversight Without LLM Judges
 
-Autonomous AI agents now execute multi-step tool calls, code edits, data retrievals, and inter-agent delegations at machine speed. Auditing those actions with *another* LLM ("LLM-as-a-Judge") introduces non-determinism, prompt-injection susceptibility, silent log truncation, and unverifiable prose summaries.
+Autonomous AI agents invoke tools, modify files, retrieve external data, and delegate subtasks at machine speed. Auditing those logs with another language model introduces stochastic verdicts, prompt-injection exposure when untrusted logs enter the judge context, and privacy leakage when raw payloads must be shared for review.
 
-**DAA (Deterministic Agent Attestation)** replaces probabilistic post-hoc narratives with **strictly deterministic, offline-verifiable cryptographic proofs** (`machine-transaction-passport/v1`):
+**DAA (Deterministic Agent Attestation)** defines a minimal, zero-LLM cryptographic artifact (`machine-transaction-passport/v1`) and a zero-dependency Node.js offline verifier (`verifier/verify-passport.mjs`):
 
-| Property | Probabilistic LLM-as-a-Judge | DAA (`machine-transaction-passport/v1`) |
+| Dimension | LLM-as-a-Judge Auditing | DAA (`machine-transaction-passport/v1`) |
 |---|---|---|
-| **Verification Determinism** | Stochastic (prompt & seed sensitive) | **100% deterministic boolean predicate** $\mathcal{V} \in \{0, 1\}$ |
-| **Prompt-Injection Surface** | High (untrusted logs enter judge context) | **Zero** (no LLM in attestation or verification) |
-| **Tamper Detection** | Weak / heuristic | **1-bit sensitivity** (SHA-256 + double Ed25519) |
-| **Batch Omission / Log Rewriting** | Undetectable without full replay | **Provable inclusion** via sorted-pair Merkle proof |
-| **Confidentiality of Audited Data** | Requires exposing raw logs to judge | **Zero-Disclosure Proof Export** (hashes & proofs only) |
-| **Offline Auditability** | Requires model API access | **Air-gapped CLI** (`node:crypto` only, 0 dependencies) |
+| **Verification Behavior** | Stochastic (sensitive to prompt, sampling, model drift) | **Deterministic boolean evaluation** $\mathcal{V} \in \{0, 1\}$ |
+| **Prompt-Injection Surface** | Untrusted log contents enter model context | **None in verifier** (no LLM in attestation or verification) |
+| **Post-Issuance Tampering** | Heuristic detection | **Single-bit sensitivity** via SHA-256 + 3 distinct Ed25519 keys |
+| **Confidentiality of Audited Data** | Often requires exposing raw logs to auditor/API | **Zero-Disclosure Proof Export** (salted hashes and proofs only) |
+| **Offline Auditability** | Requires model inference/API access | **Air-gapped CLI** (`node:crypto` stdlib only, 0 npm deps) |
+
+### Explicit Scope Limits (Read Before Evaluating)
+- **Inclusion proofs do not prove log completeness:** A valid `merkleProof` paired with a signed `anchor.checkpoint` verifies that a manifest hash was included in that specific checkpoint root. It does **not** guarantee that a compromised runtime logged every action it executed, nor does it detect split-view equivocation on its own. **Append-only consistency proofs are not yet implemented.**
+- **`action.createdAt` is self-asserted:** The `action.createdAt` timestamp is declared by the runtime signer and is not independently trusted. Independent temporal attestation relies on the transparency log's signed `anchor.checkpoint.timestamp`.
 
 ---
 
-## 2. System Architecture: Zero-Disclosure Proof Export
+## 2. Architecture: Zero-Disclosure Proof Export & 3-Key Separation
 
-The core architectural invariant of DAA is a hard cryptographic membrane between the **Private Agent Runtime** and the **Public Attestation Export**. External safety auditors can verify integrity, authenticity, and batch membership completely offline without ever seeing raw prompts, tool payloads, storage URIs, or personal identifiers.
+DAA separates duties across **three distinct pinned Ed25519 keys** (`signer !== notary !== log`) and enforces a hard export boundary so raw payloads, 32-byte content salts, storage URIs, and personal metadata never leave the private runtime.
 
 ```mermaid
 flowchart LR
     subgraph RT["Private Agent Runtime - Confidential Boundary"]
-        A["Autonomous AI Agent Tool Call"] --> B["Raw Payload and Context - Never Exported"]
-        B --> C["SHA-256 Commitment: contentSha256 and manifestHashSha256"]
-        C --> D["Runtime Ed25519 Signer: manifest.ed25519Signature"]
+        A["Autonomous AI Agent Tool Call"] --> B["Raw Payload and 32-byte Random Salt - Never Exported"]
+        B --> C["Salted Commitment: contentSha256 and manifestHashSha256"]
+        C --> D["Runtime Signer Key: daa:v1:manifest signature"]
     end
 
-    subgraph ATT["Deterministic Attestation Layer - Zero-LLM"]
-        D --> E["Sorted-Pair SHA-256 Merkle Batcher"]
-        E --> F["Transparency Log Anchor: merkleRoot and logId"]
-        F --> G["Canonical JSON and Outer Ed25519 passportSignature"]
+    subgraph ATT["Deterministic Attestation and Log Anchoring"]
+        D --> E["Merkle Batcher: 0x00 leaf and 0x01 sorted-pair nodes"]
+        E --> F["Transparency Log Key: signed daa:v1:checkpoint"]
+        F --> G["Notary Key: signed daa:v1:passport over canonical claims"]
     end
 
     subgraph PUB["Zero-Disclosure Export and Offline Audit"]
         G --> H["machine-transaction-passport/v1 - Hashes and Proofs Only"]
-        K["Out-of-Band Pinned Ed25519 Public Key PEM"] --> V
+        K["Out-of-Band Pinned PEM Keys: signer, notary, log"] --> V
         H --> V["Offline Verifier CLI: verify-passport.mjs"]
         V --> R{"Deterministic Verdict: VALID or INVALID"}
     end
@@ -57,132 +62,142 @@ flowchart LR
 
 ---
 
-## 3. Formal Cryptographic Specification
+## 3. Formal Cryptographic Summary
 
-Let $\mathrm{Canon}(\cdot)$ denote recursive lexicographical JSON canonicalization (see [spec/ARCHITECTURE.md](spec/ARCHITECTURE.md)), and let $H(\cdot) = \mathrm{SHA256}(\cdot)$.
+Let $\mathrm{Canon}(\cdot)$ denote recursive lexicographical JSON canonicalization (normalizing `-0` to `0`, rejecting non-finite numbers), and $H(\cdot) = \mathrm{SHA256}(\cdot)$.
 
-### 3.1. Double Ed25519 Signature Binding
-Every exported passport $P = (\mathcal{C}, \sigma_{\text{passport}})$ enforces **two** cryptographic bindings:
+### 3.1. Salted Content Commitment & Domain-Separated Signatures
+Inside the private runtime, a fresh 32-byte CSPRNG salt $r \in \{0,1\}^{256}$ protects low-entropy payloads against dictionary preimage attacks:
 
-$$h_{\text{content}} = H(m_{\text{raw}}), \qquad h_{\text{manifest}} = H(\mathrm{Canon}(\mathcal{M}_{\text{private}}))$$
+$$h_{\text{content}} = H(r \,\|\, m_{\text{raw}})$$
 
-$$\sigma_{\text{manifest}} = \mathrm{Sign}_{\text{Ed25519}}(sk_{\text{signer}},\, h_{\text{manifest}})$$
+Three distinct Ed25519 keys ($pk_{\text{signer}} \neq pk_{\text{notary}} \neq pk_{\text{log}}$) sign strictly separated domains:
 
-$$\sigma_{\text{passport}} = \mathrm{Sign}_{\text{Ed25519}}(sk_{\text{notary}},\, H(\mathrm{Canon}(\mathcal{C})))$$
+$$\sigma_{\text{manifest}} = \mathrm{Sign}_{\text{Ed25519}}\!\left(sk_{\text{signer}},\; \texttt{"daa:v1:manifest:"} \,\|\, h_{\text{manifest}}\right)$$
 
-where $\mathcal{C}$ is the Zero-Disclosure public projection containing `action`, `manifest`, `merkleRoot`, `merkleProof`, and `anchor`.
+$$\sigma_{\text{checkpoint}} = \mathrm{Sign}_{\text{Ed25519}}\!\left(sk_{\text{log}},\; \texttt{"daa:v1:checkpoint:"} \,\|\, H(\mathrm{Canon}(\mathcal{K}))\right)$$
 
-### 3.2. Sorted-Pair Merkle Inclusion Proof
-Given leaf $x_0 = \mathrm{bytes}(h_{\text{manifest}}) \in \{0,1\}^{256}$ and proof path $\pi = [(p_1, s_1), \dots, (p_k, s_k)]$ with $k \le 64$:
+$$\sigma_{\text{passport}} = \mathrm{Sign}_{\text{Ed25519}}\!\left(sk_{\text{notary}},\; \texttt{"daa:v1:passport:"} \,\|\, H(\mathrm{Canon}(\mathcal{C}))\right)$$
 
-$$x_{i} = H\!\left(\min_{\text{lex}}(x_{i-1}, s_i) \;\|\; \max_{\text{lex}}(x_{i-1}, s_i)\right), \quad i = 1, \dots, k$$
+### 3.2. Domain-Separated Sorted-Pair Merkle Tree (RFC 6962 Style)
+To defend against second-preimage attacks (confusing internal nodes with leaves), leaves and internal nodes use distinct single-byte prefixes, and `merkleProof` contains plain 64-char hex sibling hashes (no `position` field):
 
-Batch inclusion holds iff $\mathrm{hex}(x_k) = \texttt{merkleRoot}$.
+$$x_0 = H(\texttt{0x00} \,\|\, \mathrm{bytes}(h_{\text{manifest}})), \qquad x_i = H\!\left(\texttt{0x01} \,\|\, \min_{\text{lex}}(x_{i-1}, s_i) \,\|\, \max_{\text{lex}}(x_{i-1}, s_i)\right)$$
 
 ```mermaid
 flowchart TD
-    L0["Leaf 0: manifestHashSha256 - Target Action"] --> N01["Node 01: SHA-256 of sorted Leaf 0 and Leaf 1"]
-    L1["Leaf 1: Sibling Action A - proof step 0"] --> N01
-    N01 --> ROOT["merkleRoot: SHA-256 of sorted Node 01 and Leaf 2"]
-    L2["Leaf 2: Sibling Action B - proof step 1"] --> ROOT
-    ROOT --> ANC["Transparency Log Anchor: status, logId, timestamp"]
+    L0["Leaf 0: SHA-256 of 0x00 and manifestHash 0"] --> N01["Node 01: SHA-256 of 0x01 and sorted Leaf 0, Leaf 1"]
+    L1["Leaf 1: Sibling Leaf Hash - merkleProof step 0"] --> N01
+    N01 --> ROOT["merkleRoot: SHA-256 of 0x01 and sorted Node 01, Leaf 2"]
+    L2["Leaf 2: Sibling Leaf Hash - merkleProof step 1"] --> ROOT
+    ROOT --> CP["Signed Checkpoint: logId, treeSize, rootHash, timestamp"]
 ```
-
-### 3.3. Offline Verification Predicate
-Given a passport document $P$ and an out-of-band pinned public key $pk_{\text{pinned}}$ (never trusting an embedded key alone), the offline verifier evaluates the strict 6-way conjunction:
-
-$$\mathcal{V}(P, pk_{\text{pinned}}) = V_{\text{schema}} \land V_{\text{pin}} \land V_{\text{sig}_{\text{passport}}} \land V_{\text{sig}_{\text{manifest}}} \land V_{\text{merkle}} \land V_{\text{anchor}}$$
-
-A single bit flipped anywhere in $\mathcal{C}$, $h_{\text{content}}$, $h_{\text{manifest}}$, or $\pi$ causes $\mathcal{V}(P, pk_{\text{pinned}}) = 0$ (`INVALID`).
 
 ---
 
-## 4. 10-Second Offline Quickstart
+## 4. Relationship to Existing Standards (Sigstore/Rekor, in-toto, IETF SCITT)
 
-Requires **Node.js >= 18** with **zero external npm dependencies** (built-in `node:crypto` and `node:fs` only).
+DAA is intentionally scoped as a lightweight, zero-dependency JSON attestation profile for AI-agent oversight rather than a replacement for mature software supply-chain ecosystems:
 
-### Verify a valid reference passport (`VALID`, exit code `0`)
+| Standard | Encoding & Signing Envelope | Transparency & Anchoring | Where DAA Differs / Aligns |
+|---|---|---|---|
+| **Sigstore / Rekor** *(OpenSSF)* | Sigstore Bundle + Fulcio ephemeral X.509 certs + TUF trust roots | Signed Checkpoints (STH), witness cosigning, **inclusion + consistency proofs** (Rekor v2 tiles / `rekor-monitor`) | DAA adopts signed checkpoints and domain-separated Merkle leaves/nodes, but uses static pinned Ed25519 keys with 0 dependencies and **does not yet implement consistency proofs** or TUF/witness distribution. |
+| **in-toto Attestation Framework** *(CNCF, ITE-5 / ITE-6)* | **DSSE** envelope (PAE encoding avoids JSON canonicalization) wrapping Statement v1 (`subject`, `predicateType`, `predicate`) | Delegated to external logs (e.g., Rekor) | in-toto excels at general software build/SBOM predicates (`SLSA`, `SPDX`). DAA enforces strict closed schemas (`additionalProperties: false`) and privately salted commitments specifically for Zero-Disclosure agent runtime export. |
+| **IETF SCITT** *(RFC 9943, RFC 9942, RFC 10103)* | Binary **CBOR / COSE** signed statements | Transparency Service issuing offline **COSE Receipts** over Verifiable Data Structures (CCF, MMR) via SCRAPI REST APIs | SCITT defines full enterprise/supply-chain binary receipts and registration APIs. DAA provides a human-inspectable JSON/Node.js-stdlib profile with minimal audit surface for AI-safety prototyping; future interoperability via COSE/SCITT receipts is on the roadmap. |
+
+---
+
+## 5. Offline Quickstart (Node.js 18, 20, 22 — 0 Dependencies)
+
+### 1. Verify the valid reference passport (`VALID`, `anchorVerified: true`, exit `0`)
 ```bash
-node verifier/verify-passport.mjs examples/valid-passport.json examples/test-public-key.pem
+node verifier/verify-passport.mjs examples/valid-passport.json \
+  --signer examples/test-signer-public.pem \
+  --notary examples/test-notary-public.pem \
+  --log examples/test-log-public.pem
 ```
 
-### Detect a 1-byte tamper (`INVALID`, exit code `1`)
+### 2. Verify that an anchored passport without a pinned log key fails (`INVALID`, exit `1`)
 ```bash
-node verifier/verify-passport.mjs examples/tampered-passport.json examples/test-public-key.pem
+node verifier/verify-passport.mjs examples/valid-passport.json \
+  --signer examples/test-signer-public.pem \
+  --notary examples/test-notary-public.pem
 ```
 
-### Run the 8-vector Red-Team & Specification Test Suite (`node:test`, 0 deps)
+### 3. Detect a 1-byte tamper (`INVALID`, exit `1`)
+```bash
+node verifier/verify-passport.mjs examples/tampered-passport.json \
+  --signer examples/test-signer-public.pem \
+  --notary examples/test-notary-public.pem \
+  --log examples/test-log-public.pem
+```
+
+### 4. Run the Red-Team & Specification Test Suite (`node:test`)
 ```bash
 node --test tests/red-team.test.mjs
 ```
 
-### Run the Offline MCP Flight-Recorder Middleware Demo (3 batched tool calls → Zero-Disclosure Passport)
+### 5. Run the Offline MCP Flight-Recorder Demo (with demonstration checkpoint)
 ```bash
 node examples/mcp-flight-recorder-demo.mjs
 ```
 
-### Run the Single-Core Throughput Benchmark (1,000 iterations)
+### 6. Regenerate Examples & Cross-Language Test Vectors (ephemeral in-memory keys)
+```bash
+node verifier/generate-passport.mjs --regenerate
+```
+
+---
+
+## 6. Measured Performance Benchmark (3-Key Hardened Verifier)
+
 ```bash
 node verifier/benchmark.mjs 1000
 ```
 
-| Operation (1,000 iterations, single CPU core, 0 GPU, 0 LLM calls) | Avg Latency | Throughput |
-|---|---:|---:|
-| **Double Ed25519 Attestation Signing** (`Canon` + SHA-256 + 2x Ed25519) | **0.245 ms** | **~4,089 passports/sec** |
-| **Full Offline Verification** (Schema + Key Pin + 2x Ed25519 + Merkle + Anchor) | **2.054 ms** (p95: 4.419 ms) | **~487 passports/sec** |
+Measured locally on **Intel(R) Core(TM) i5-2520M CPU @ 2.50GHz** (4 logical cores, `win32 x64`, `Node.js v24.16.0`, 1,000 iterations, single thread, 0 GPU, 0 LLM calls, 0 external dependencies):
 
-*Measured locally on Node.js v24.16.0 with zero external dependencies (`node:crypto` stdlib only).*
-
-```mermaid
-sequenceDiagram
-    participant Auditor as Independent Safety Auditor
-    participant CLI as verify-passport.mjs
-    participant Key as Pinned Public Key PEM
-
-    Auditor->>CLI: Pass valid-passport.json and test-public-key.pem
-    CLI->>Key: Export SPKI DER hex
-    CLI->>CLI: 1. Validate strict schema passport-v1
-    CLI->>CLI: 2. Assert notary and signer keys match pinned key
-    CLI->>CLI: 3. Verify outer Ed25519 passportSignature
-    CLI->>CLI: 4. Verify inner Ed25519 manifestSignature
-    CLI->>CLI: 5. Fold sorted-pair SHA-256 merkleProof to merkleRoot
-    CLI->>CLI: 6. Check anchor status and logId consistency
-    CLI-->>Auditor: Return VALID exit 0 or INVALID exit 1
-```
+| Operation | Avg Latency | p95 Latency | Throughput |
+|---|---:|---:|---:|
+| **3-Key Attestation Issuance** (32-byte salted SHA-256 + 3x Ed25519) | **0.426 ms** | — | **~2,350 passports/sec** |
+| **3-Key Offline Verification** (strict nested schema + 3x Ed25519 + Merkle + checkpoint) | **1.700 ms** | **2.632 ms** | **~588 passports/sec** |
 
 ---
 
-## 5. Repository Structure
+## 7. Repository Structure
 
 ```text
 DAA-Deterministic-Agent-Attestation/
 ├── .github/workflows/
-│   └── ci.yml                       # Automated CI on Node.js 18, 20, and 22
+│   └── ci.yml                       # Automated CI across Node.js 18, 20, and 22
 ├── CITATION.cff                     # Academic citation metadata (BibTeX/APA)
 ├── CONTRIBUTING.md                  # Contribution guidelines and zero-dependency invariants
 ├── LICENSE                          # Apache-2.0 (NGO "Center for Digital Trust")
-├── README.md                        # Formal overview, diagrams, equations, benchmarks & quickstart
-├── SECURITY.md                      # Threat model, attack matrix, and scope boundaries
+├── README.md                        # Overview, formal summary, standards comparison, quickstart
+├── SECURITY.md                      # Threat model, attack matrix, explicit limitations
 ├── spec/
-│   ├── ARCHITECTURE.md              # Formal canonicalization, double-signing & Merkle spec
-│   ├── passport-v1.schema.json      # JSON Schema (Draft 2020-12) for machine-transaction-passport/v1
-│   └── test-vectors.json            # Cross-language deterministic canonical & Merkle test vectors
+│   ├── ARCHITECTURE.md              # Canonicalization, domain separation, Merkle & checkpoint spec
+│   ├── passport-v1.schema.json      # Strict Draft 2020-12 JSON Schema (nested closed objects)
+│   └── test-vectors.json            # Cross-language deterministic canonical, salt & Merkle vectors
 ├── verifier/
-│   ├── verify-passport.mjs          # Zero-dependency offline Node.js verifier CLI
-│   └── benchmark.mjs                # Single-core signing & verification throughput benchmark
+│   ├── verify-passport.mjs          # Zero-dependency 3-key offline verifier CLI & module
+│   ├── generate-passport.mjs        # Reference generator for salted manifests, Merkle & checkpoints
+│   └── benchmark.mjs                # Hardware-tagged issuance & verification benchmark
 ├── tests/
-│   └── red-team.test.mjs            # 8-case adversarial & spec compliance test suite (node:test)
+│   └── red-team.test.mjs            # Adversarial & specification test suite (node:test)
 └── examples/
-    ├── test-public-key.pem          # Ephemeral Ed25519 test public key (signing key discarded)
-    ├── valid-passport.json          # Valid reference passport with 2-level Merkle proof
-    ├── tampered-passport.json       # Identical copy with 1-byte tamper in contentSha256
-    └── mcp-flight-recorder-demo.mjs # End-to-end offline MCP tool-call attestation demo
+    ├── test-signer-public.pem       # Ephemeral test runtime signer public key
+    ├── test-notary-public.pem       # Ephemeral test notary public key
+    ├── test-log-public.pem          # Ephemeral test transparency-log public key
+    ├── valid-passport.json          # Reference valid 3-key anchored passport
+    ├── tampered-passport.json       # Copy with 1-byte tamper in contentSha256
+    └── mcp-flight-recorder-demo.mjs # End-to-end offline MCP demo with demonstration checkpoint
 ```
 
 ---
 
-## 6. Research & Engineering Roadmap
+## 8. Roadmap
 
-1. **MCP & Autonomous Agent Middleware:** Drop-in deterministic flight-recorder middleware for Model Context Protocol (MCP) servers and agent runtimes to emit `machine-transaction-passport/v1` attestations on every tool call.
-2. **Local Red-Teaming & Oversight Testbed:** Reproducible offline benchmark simulating prompt-injection, log-truncation, key-substitution, and equivocation attacks against autonomous agent audit trails.
-3. **External Cryptographic & Formal Audit:** Independent third-party security audit of canonicalization invariants, sorted-pair Merkle proofs, key-rotation lifecycle, and transparency-log anchoring properties.
+1. **Append-Only Consistency Proofs & Witness Cosigning:** Implement RFC 6962 consistency proof verification between sequential checkpoints and multi-witness checkpoint signatures to detect log equivocation.
+2. **MCP & Agent Runtime Middleware:** Production middleware for Model Context Protocol (MCP) servers emitting salted `machine-transaction-passport/v1` proofs with optional IETF SCITT / Sigstore Rekor anchoring backends.
+3. **External Cryptographic Audit:** Independent review of canonicalization, key-rotation policies, and formal verification of the offline verifier.
