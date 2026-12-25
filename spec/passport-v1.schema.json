@@ -26,7 +26,8 @@
       "type": "string",
       "format": "uri",
       "minLength": 1,
-      "maxLength": 256
+      "maxLength": 256,
+      "description": "URI identifying the passport-issuing notary service (controller of `notary`). Asserted by the notary and signed under `passportSignature`; not included in the runtime-bound `manifest.manifestHashSha256`."
     },
     "notary": {
       "$ref": "#/$defs/ed25519KeyRef"

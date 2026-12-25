@@ -16,7 +16,11 @@
  *   node verifier/verify-passport.mjs <passport.json> \
  *     --signer <signer-public.pem> \
  *     --notary <notary-public.pem> \
- *     [--log <log-public.pem>]
+ *     [--log <log-public.pem>] \
+ *     [--require-anchor | --allow-unanchored]
+ *
+ * Default anchor policy: --require-anchor is enabled by default (fail-closed).
+ * Unanchored passports (simulated/pending/failed) return INVALID unless --allow-unanchored is set.
  */
 
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
@@ -404,10 +408,17 @@ function verifyEd25519Hex(prefixedMessageUtf8, signatureHex, publicKeyHex) {
 /**
  * Offline verification of a machine-transaction-passport/v1 artifact against pinned Ed25519 public keys.
  *
+ * By default (`requireAnchor: true`), verification fails closed (INVALID) unless a signed
+ * transparency-log checkpoint is present and cryptographically verified (`anchorVerified: true`).
+ * Pass `{ requireAnchor: false }` explicitly to allow valid unanchored passports.
+ *
  * @param {unknown} passportDoc
- * @param {{ signerPublicKeyPem: string, notaryPublicKeyPem: string, logPublicKeyPem?: string }} pinnedKeys
+ * @param {{ signerPublicKeyPem: string, notaryPublicKeyPem: string, logPublicKeyPem?: string, requireAnchor?: boolean }} pinnedKeys
+ * @param {{ requireAnchor?: boolean }} [options]
  */
-export function verifyPassportOffline(passportDoc, pinnedKeys) {
+export function verifyPassportOffline(passportDoc, pinnedKeys, options = {}) {
+  const requireAnchor = options?.requireAnchor ?? pinnedKeys?.requireAnchor ?? true;
+
   if (!pinnedKeys || typeof pinnedKeys !== "object") {
     return {
       verdict: "INVALID",
@@ -500,6 +511,8 @@ export function verifyPassportOffline(passportDoc, pinnedKeys) {
     anchorVerified = false;
   }
 
+  const anchorRequiredSatisfied = requireAnchor ? anchorVerified : true;
+
   const checks = {
     structureValid: true,
     distinctKeys,
@@ -509,6 +522,7 @@ export function verifyPassportOffline(passportDoc, pinnedKeys) {
     manifestSignature: manifestSigOk,
     merkleProof: merkleOk,
     anchorConsistent,
+    anchorRequiredSatisfied,
   };
 
   const valid = Object.values(checks).every(Boolean);
@@ -526,15 +540,27 @@ function parseCliArgs(argv) {
   let signerPath = null;
   let notaryPath = null;
   let logPath = null;
+  let explicitRequireAnchor = false;
+  let explicitAllowUnanchored = false;
 
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
     if (tok === "--signer") signerPath = args[++i];
     else if (tok === "--notary") notaryPath = args[++i];
     else if (tok === "--log") logPath = args[++i];
+    else if (tok === "--require-anchor") explicitRequireAnchor = true;
+    else if (tok === "--allow-unanchored") explicitAllowUnanchored = true;
     else if (!tok.startsWith("--") && !passportPath) passportPath = tok;
   }
-  return { passportPath, signerPath, notaryPath, logPath };
+  return {
+    passportPath,
+    signerPath,
+    notaryPath,
+    logPath,
+    explicitRequireAnchor,
+    explicitAllowUnanchored,
+    requireAnchor: !explicitAllowUnanchored,
+  };
 }
 
 const isDirectRun =
@@ -542,20 +568,37 @@ const isDirectRun =
   fileURLToPath(import.meta.url).toLowerCase() === resolve(process.argv[1]).toLowerCase();
 
 if (isDirectRun) {
-  const { passportPath, signerPath, notaryPath, logPath } = parseCliArgs(process.argv);
+  const {
+    passportPath,
+    signerPath,
+    notaryPath,
+    logPath,
+    explicitRequireAnchor,
+    explicitAllowUnanchored,
+    requireAnchor,
+  } = parseCliArgs(process.argv);
+
+  if (explicitRequireAnchor && explicitAllowUnanchored) {
+    console.error("Error: --require-anchor and --allow-unanchored cannot be used together.");
+    process.exit(2);
+  }
   if (!passportPath || !signerPath || !notaryPath) {
     console.error(
-      "Usage: node verifier/verify-passport.mjs <passport.json> --signer <signer.pem> --notary <notary.pem> [--log <log.pem>]",
+      "Usage: node verifier/verify-passport.mjs <passport.json> --signer <signer.pem> --notary <notary.pem> [--log <log.pem>] [--require-anchor | --allow-unanchored]",
     );
     process.exit(2);
   }
   try {
     const doc = JSON.parse(readFileSync(passportPath, "utf8"));
-    const result = verifyPassportOffline(doc, {
-      signerPublicKeyPem: readFileSync(signerPath, "utf8"),
-      notaryPublicKeyPem: readFileSync(notaryPath, "utf8"),
-      logPublicKeyPem: logPath ? readFileSync(logPath, "utf8") : undefined,
-    });
+    const result = verifyPassportOffline(
+      doc,
+      {
+        signerPublicKeyPem: readFileSync(signerPath, "utf8"),
+        notaryPublicKeyPem: readFileSync(notaryPath, "utf8"),
+        logPublicKeyPem: logPath ? readFileSync(logPath, "utf8") : undefined,
+      },
+      { requireAnchor },
+    );
     console.log(JSON.stringify(result, null, 2));
     process.exit(result.valid ? 0 : 1);
   } catch (err) {

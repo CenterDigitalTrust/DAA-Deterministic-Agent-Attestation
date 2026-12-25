@@ -29,8 +29,10 @@ Autonomous AI agents invoke tools, modify files, retrieve external data, and del
 | **Offline Auditability** | Requires model inference/API access | **Air-gapped CLI** (`node:crypto` stdlib only, 0 npm deps) |
 
 ### Explicit Scope Limits (Read Before Evaluating)
+- **Research Prototype Status:** DAA is a thoroughly tested cryptographic prototype, **not** a formally verified or externally audited production system. Consistency proofs are not yet implemented, and no independent third-party cryptographic audit has been completed yet.
 - **Inclusion proofs do not prove log completeness:** A valid RFC 6962 / RFC 9162 `merkleProof` paired with a signed `anchor.checkpoint` verifies that a manifest hash occupies `leafIndex` in a tree of `treeSize` with `rootHash`. It does **not** guarantee that a compromised runtime logged every action it executed, nor does it detect split-view equivocation on its own. **Append-only consistency proofs are not yet implemented.**
-- **`action.createdAt` and `action.status` are runtime-asserted:** Both fields are set by the runtime at action capture time and bound into `manifest.manifestHashSha256` (so a notary cannot alter them), but `action.createdAt` is self-asserted by the signer. Independent temporal attestation relies on the transparency log's signed `anchor.checkpoint.timestamp`.
+- **`action.createdAt` and `action.status` are runtime-asserted; `issuer` is notary-asserted:** `action.createdAt` and `action.status` are set by the runtime and bound into `manifest.manifestHashSha256` (independent temporal attestation relies on `anchor.checkpoint.timestamp`). Top-level `issuer` identifies the passport-issuing notary service (signed under `passportSignature`, not bound by the runtime).
+- **Fail-closed anchor policy:** By default (`--require-anchor`), the verifier returns `INVALID` (exit `1`) unless a signed checkpoint is cryptographically verified (`anchorVerified: true`). Accepting unanchored passports (`simulated` / `pending` / `failed`) requires an explicit `--allow-unanchored` flag (`{ requireAnchor: false }`).
 
 ---
 
@@ -119,6 +121,7 @@ DAA is intentionally scoped as a lightweight, zero-dependency JSON attestation p
 ## 5. Offline Quickstart (Node.js 18, 20, 22 — 0 Dependencies)
 
 ### 1. Verify the valid reference passport (`VALID`, `anchorVerified: true`, exit `0`)
+`--require-anchor` is enforced by default (pass `--allow-unanchored` only when intentionally verifying non-anchored passports).
 ```bash
 node verifier/verify-passport.mjs examples/valid-passport.json \
   --signer examples/test-signer-public.pem \

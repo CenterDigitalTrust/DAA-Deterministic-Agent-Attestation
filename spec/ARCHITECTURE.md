@@ -75,7 +75,8 @@ To prevent a compromised notary from altering action metadata (`action.capabilit
 
 $$h_{\text{manifest}} = H_{\text{canon}}(\text{runtimePreimage})$$
 
-- **Role ownership of `action.status`:** In DAA, `action.status` (`"ATTESTED"`, `"VERIFIED"`, `"RECORDED"`) is assigned by the **runtime** at action capture time and cryptographically bound inside `manifestHashSha256`. The **notary** does not mutate `action.*`; the notary only attests to the assembled passport claims (`leafIndex`, `treeSize`, `merkleRoot`, `merkleProof`, `anchor`) via `passportSignature`.
+- **Role ownership of `action.status`:** In DAA, `action.status` (`"ATTESTED"`, `"VERIFIED"`, `"RECORDED"`) is assigned by the **runtime** at action capture time and cryptographically bound inside `manifestHashSha256`. The **notary** does not mutate `action.*`; the notary only attests to the assembled passport claims (`issuer`, `leafIndex`, `treeSize`, `merkleRoot`, `merkleProof`, `anchor`) via `passportSignature`.
+- **Role ownership of `issuer`:** The top-level `issuer` URI identifies the **passport-issuing notary service** (the authority controlling the `notary` key). It is intentionally outside the runtime's `manifestHashSha256` and is attested solely by `passportSignature`. Auditors that require a specific issuer identifier must verify `passport.issuer` against the expected URI bound to their pinned notary public key.
 - **Verifier check (`manifestHashMatch`):** Offline verifiers MUST independently recompute `computeManifestHash({ action, manifest })` and reject the passport as `INVALID` if it does not equal `manifest.manifestHashSha256`.
 
 ---
@@ -123,8 +124,9 @@ DAA uses standard **RFC 6962 §2.1 / RFC 9162 §2.1** ordered Merkle trees (no p
   - `anchor.checkpoint` must be present and strictly match schema (`logId`, `treeSize >= 1`, `rootHash`, `timestamp`, `logKeyId`, `logPublicKeyHex`, `signature`).
   - Caller **must** supply a pinned `--log <log-public.pem>` key; otherwise verification returns `INVALID` (`anchorVerified: false`).
   - `checkpoint.rootHash` must equal `merkleRoot`, `checkpoint.treeSize` must equal `passport.treeSize`, and the `daa:v1:checkpoint:` signature must verify under the pinned log key → returns `anchorVerified: true`.
+- **Fail-closed anchor policy (`--require-anchor` by default):** By default (`requireAnchor: true`), the offline verifier rejects any passport without a cryptographically verified transparency-log checkpoint (`INVALID`, CLI exit code `1`). This prevents a compromised notary from stripping `anchor.status` down to `"simulated"` and re-signing the passport so automated scripts checking only exit code `0` silently accept an unanchored proof.
 - When `anchor.status` is `"simulated"`, `"pending"`, or `"failed"`:
   - `anchor.checkpoint` must be `null`.
-  - Inclusion proof geometry is still checked against `(leafIndex, treeSize, merkleRoot)`, while `anchorVerified` is always `false`.
+  - Inclusion proof geometry is still checked against `(leafIndex, treeSize, merkleRoot)`, `anchorVerified` is always `false`, and verification returns `INVALID` unless the caller explicitly opts in with `--allow-unanchored` (`{ requireAnchor: false }`).
 - **Self-asserted `action.createdAt`:** `action.createdAt` is declared by the runtime signer; only a verified `anchor.checkpoint.timestamp` provides an independent log timestamp.
 - **No consistency proofs yet:** Verifying a single inclusion proof confirms membership of `manifestHashSha256` at `leafIndex` inside `checkpoint.rootHash` for `checkpoint.treeSize`, but does **not** prove log completeness, detect actions omitted before logging, or verify append-only consistency across sequential tree heads. Consistency proofs are not yet implemented.

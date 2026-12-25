@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import * as verifier from "../verifier/verify-passport.mjs";
 
@@ -514,14 +517,43 @@ test("6. Anchor checkpoint: requires pinned log key, matching rootHash AND treeS
   assert.equal(rSizeMismatch.verdict, "INVALID");
   assert.equal(rSizeMismatch.checks.anchorConsistent, false);
 
-  // Simulated status (checkpoint: null) -> VALID with anchorVerified: false
+  // Anchor downgrade attack: compromised notary strips anchor to "simulated" (checkpoint: null)
+  // and re-signs passportSignature -> default policy (requireAnchor=true) MUST return INVALID
   const sim = buildHardenedPassport({ anchorStatus: "simulated" });
-  const rSim = verifyPassportOffline(sim.passport, {
+  const rSimDefault = verifyPassportOffline(sim.passport, {
     signerPublicKeyPem: sim.keys.signerPublicKeyPem,
     notaryPublicKeyPem: sim.keys.notaryPublicKeyPem,
   });
-  assert.equal(rSim.verdict, "VALID");
-  assert.equal(rSim.anchorVerified, false);
+  assert.equal(rSimDefault.verdict, "INVALID");
+  assert.equal(rSimDefault.valid, false);
+  assert.equal(rSimDefault.anchorVerified, false);
+  assert.equal(rSimDefault.checks.anchorRequiredSatisfied, false);
+
+  // Explicit requireAnchor: true also rejects simulated passport
+  const rSimExplicitReq = verifyPassportOffline(
+    sim.passport,
+    {
+      signerPublicKeyPem: sim.keys.signerPublicKeyPem,
+      notaryPublicKeyPem: sim.keys.notaryPublicKeyPem,
+    },
+    { requireAnchor: true },
+  );
+  assert.equal(rSimExplicitReq.verdict, "INVALID");
+  assert.equal(rSimExplicitReq.anchorVerified, false);
+
+  // Explicit opt-out (requireAnchor: false / CLI --allow-unanchored) allows valid simulated passport
+  // while still reporting anchorVerified: false
+  const rSimAllowed = verifyPassportOffline(
+    sim.passport,
+    {
+      signerPublicKeyPem: sim.keys.signerPublicKeyPem,
+      notaryPublicKeyPem: sim.keys.notaryPublicKeyPem,
+    },
+    { requireAnchor: false },
+  );
+  assert.equal(rSimAllowed.verdict, "VALID");
+  assert.equal(rSimAllowed.anchorVerified, false);
+  assert.equal(rSimAllowed.checks.anchorRequiredSatisfied, true);
 });
 
 test("7. Privacy: salted contentSha256 (32-byte private salt) produces distinct hashes for identical content", () => {
@@ -585,4 +617,83 @@ test("9. Checked-in reference examples (valid-passport.json and tampered-passpor
   const rTampered = verifyPassportOffline(tamperedDoc, keys);
   assert.equal(rTampered.verdict, "INVALID");
   assert.equal(rTampered.checks.manifestHashMatch, false);
+});
+
+test("10. CLI anchor policy: default & --require-anchor reject unanchored passports (exit 1); --allow-unanchored allows valid simulated passports (exit 0)", () => {
+  const sim = buildHardenedPassport({ anchorStatus: "simulated" });
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "daa-cli-test-"));
+  try {
+    const passportPath = join(tmpDir, "simulated-passport.json");
+    const signerPath = join(tmpDir, "signer.pem");
+    const notaryPath = join(tmpDir, "notary.pem");
+    writeFileSync(passportPath, JSON.stringify(sim.passport, null, 2), "utf8");
+    writeFileSync(signerPath, sim.keys.signerPublicKeyPem, "utf8");
+    writeFileSync(notaryPath, sim.keys.notaryPublicKeyPem, "utf8");
+
+    // Default CLI behavior (requireAnchor=true) must reject simulated passport with exit 1
+    const rDefault = spawnSync(
+      process.execPath,
+      ["verifier/verify-passport.mjs", passportPath, "--signer", signerPath, "--notary", notaryPath],
+      { encoding: "utf8" },
+    );
+    assert.equal(rDefault.status, 1);
+    const outDefault = JSON.parse(rDefault.stdout);
+    assert.equal(outDefault.verdict, "INVALID");
+    assert.equal(outDefault.anchorVerified, false);
+
+    // Explicit --require-anchor must reject simulated passport with exit 1
+    const rReq = spawnSync(
+      process.execPath,
+      [
+        "verifier/verify-passport.mjs",
+        passportPath,
+        "--signer",
+        signerPath,
+        "--notary",
+        notaryPath,
+        "--require-anchor",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(rReq.status, 1);
+    assert.equal(JSON.parse(rReq.stdout).verdict, "INVALID");
+
+    // Explicit --allow-unanchored allows valid simulated passport with exit 0 and anchorVerified=false
+    const rAllow = spawnSync(
+      process.execPath,
+      [
+        "verifier/verify-passport.mjs",
+        passportPath,
+        "--signer",
+        signerPath,
+        "--notary",
+        notaryPath,
+        "--allow-unanchored",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(rAllow.status, 0);
+    const outAllow = JSON.parse(rAllow.stdout);
+    assert.equal(outAllow.verdict, "VALID");
+    assert.equal(outAllow.anchorVerified, false);
+
+    // Conflicting flags must fail with exit 2
+    const rConflict = spawnSync(
+      process.execPath,
+      [
+        "verifier/verify-passport.mjs",
+        passportPath,
+        "--signer",
+        signerPath,
+        "--notary",
+        notaryPath,
+        "--require-anchor",
+        "--allow-unanchored",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(rConflict.status, 2);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
