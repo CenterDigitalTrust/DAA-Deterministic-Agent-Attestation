@@ -34,23 +34,23 @@ The core architectural invariant of DAA is a hard cryptographic membrane between
 
 ```mermaid
 flowchart LR
-    subgraph RT["Private Agent Runtime (Confidential Boundary)"]
-        A["Autonomous AI Agent<br/>Tool Call / Action"] --> B["Raw Payload & Context<br/>(Never Exported)"]
-        B --> C["SHA-256 Commitment<br/>contentSha256 & manifestHashSha256"]
-        C --> D["Runtime Ed25519 Signer<br/>manifest.ed25519Signature"]
+    subgraph RT["Private Agent Runtime - Confidential Boundary"]
+        A["Autonomous AI Agent Tool Call"] --> B["Raw Payload and Context - Never Exported"]
+        B --> C["SHA-256 Commitment: contentSha256 and manifestHashSha256"]
+        C --> D["Runtime Ed25519 Signer: manifest.ed25519Signature"]
     end
 
-    subgraph ATT["Deterministic Attestation Layer (Zero-LLM)"]
-        D --> E["Sorted-Pair SHA-256<br/>Merkle Batcher"]
-        E --> F["Transparency Log Anchor<br/>merkleRoot + logId"]
-        F --> G["Canonical JSON + Outer Ed25519<br/>passportSignature"]
+    subgraph ATT["Deterministic Attestation Layer - Zero-LLM"]
+        D --> E["Sorted-Pair SHA-256 Merkle Batcher"]
+        E --> F["Transparency Log Anchor: merkleRoot and logId"]
+        F --> G["Canonical JSON and Outer Ed25519 passportSignature"]
     end
 
-    subgraph PUB["Zero-Disclosure Export & Offline Audit"]
-        G --> H["machine-transaction-passport/v1<br/>(Hashes + Proofs Only)"]
-        K["Out-of-Band Pinned<br/>Ed25519 Public Key (.pem)"] --> V
-        H --> V["Offline Verifier CLI<br/>verify-passport.mjs (0 deps)"]
-        V --> R{"Deterministic Verdict<br/>VALID (0) / INVALID (1)"}
+    subgraph PUB["Zero-Disclosure Export and Offline Audit"]
+        G --> H["machine-transaction-passport/v1 - Hashes and Proofs Only"]
+        K["Out-of-Band Pinned Ed25519 Public Key PEM"] --> V
+        H --> V["Offline Verifier CLI: verify-passport.mjs"]
+        V --> R{"Deterministic Verdict: VALID or INVALID"}
     end
 ```
 
@@ -80,11 +80,11 @@ Batch inclusion holds iff $\mathrm{hex}(x_k) = \texttt{merkleRoot}$.
 
 ```mermaid
 flowchart TD
-    L0["Leaf 0: manifestHashSha256<br/>(Target Action)"] --> N01["Node 01 = SHA256(sort(Leaf 0, Leaf 1))"]
-    L1["Leaf 1: Sibling Action A<br/>(merkleProof[0])"] --> N01
-    N01 --> ROOT["merkleRoot = SHA256(sort(Node 01, Leaf 2))"]
-    L2["Leaf 2: Sibling Action B<br/>(merkleProof[1])"] --> ROOT
-    ROOT --> ANC["Transparency Log Anchor<br/>(status + logId + trustedTimestampIso)"]
+    L0["Leaf 0: manifestHashSha256 - Target Action"] --> N01["Node 01: SHA-256 of sorted Leaf 0 and Leaf 1"]
+    L1["Leaf 1: Sibling Action A - proof step 0"] --> N01
+    N01 --> ROOT["merkleRoot: SHA-256 of sorted Node 01 and Leaf 2"]
+    L2["Leaf 2: Sibling Action B - proof step 1"] --> ROOT
+    ROOT --> ANC["Transparency Log Anchor: status, logId, timestamp"]
 ```
 
 ### 3.3. Offline Verification Predicate
@@ -113,18 +113,18 @@ node verifier/verify-passport.mjs examples/tampered-passport.json examples/test-
 ```mermaid
 sequenceDiagram
     participant Auditor as Independent Safety Auditor
-    participant CLI as verify-passport.mjs (Offline)
-    participant Key as Pinned Public Key (.pem)
+    participant CLI as verify-passport.mjs
+    participant Key as Pinned Public Key PEM
 
-    Auditor->>CLI: Pass valid-passport.json + test-public-key.pem
-    CLI->>Key: Export SPKI DER hex (pinnedKeyHex)
-    CLI->>CLI: 1. Validate strict schema (passport-v1)
-    CLI->>CLI: 2. Assert notary & signer keys == pinnedKeyHex
+    Auditor->>CLI: Pass valid-passport.json and test-public-key.pem
+    CLI->>Key: Export SPKI DER hex
+    CLI->>CLI: 1. Validate strict schema passport-v1
+    CLI->>CLI: 2. Assert notary and signer keys match pinned key
     CLI->>CLI: 3. Verify outer Ed25519 passportSignature
     CLI->>CLI: 4. Verify inner Ed25519 manifestSignature
-    CLI->>CLI: 5. Fold sorted-pair SHA-256 merkleProof == merkleRoot
-    CLI->>CLI: 6. Check anchor status/logId consistency
-    CLI-->>Auditor: VALID (exit 0) / INVALID (exit 1)
+    CLI->>CLI: 5. Fold sorted-pair SHA-256 merkleProof to merkleRoot
+    CLI->>CLI: 6. Check anchor status and logId consistency
+    CLI-->>Auditor: Return VALID exit 0 or INVALID exit 1
 ```
 
 ---

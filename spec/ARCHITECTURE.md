@@ -14,16 +14,16 @@ sequenceDiagram
     participant Log as Append-Only Transparency Log
     participant Auditor as Offline Verifier
 
-    Agent->>Runtime: Execute tool invocation / action
-    Runtime->>Runtime: Compute contentSha256 & manifestHashSha256
-    Runtime->>Runtime: Sign manifestHashSha256 (Ed25519)
-    Runtime->>Batcher: Submit manifestHashSha256 (Zero-Disclosure)
+    Agent->>Runtime: Execute tool invocation
+    Runtime->>Runtime: Compute contentSha256 and manifestHashSha256
+    Runtime->>Runtime: Sign manifestHashSha256 with Ed25519
+    Runtime->>Batcher: Submit manifestHashSha256 Zero-Disclosure
     Batcher->>Batcher: Build sorted-pair SHA-256 Merkle tree
-    Batcher->>Log: Anchor merkleRoot -> receive logId & timestamp
+    Batcher->>Log: Anchor merkleRoot and receive logId
     Batcher->>Runtime: Return merkleRoot, merkleProof, anchor
-    Runtime->>Runtime: Canonicalize claims & sign passportSignature (Ed25519)
+    Runtime->>Runtime: Canonicalize claims and sign passportSignature
     Runtime-->>Auditor: Export machine-transaction-passport/v1
-    Auditor->>Auditor: Verify offline against pinned public key (exit 0/1)
+    Auditor->>Auditor: Verify offline against pinned public key
 ```
 
 ---
